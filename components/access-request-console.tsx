@@ -116,7 +116,7 @@ export default function AccessRequestConsole({ compact = false }: { compact?: bo
 
   if (compact) {
     return (
-      <div className="flex items-center gap-3 rounded-xl border border-line bg-white px-4 py-3">
+      <div className="flex items-center gap-3 border border-line bg-panel px-4 py-3 shadow-[var(--lift-1)]">
         <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${pending.length ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}><KeyRound size={16} /></span>
         <div className="min-w-0 flex-1">
           <div className="text-xs font-bold text-navy">{pending.length ? `${pending.length} permission request${pending.length === 1 ? '' : 's'} waiting` : 'No permission requests waiting'}</div>
@@ -127,7 +127,7 @@ export default function AccessRequestConsole({ compact = false }: { compact?: bo
   }
 
   return (
-    <section className="rounded-2xl border border-line bg-white p-5 shadow-panel">
+    <section className="border border-line bg-panel p-6 shadow-[var(--lift-1)]">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="eyebrow">Access control</div>
@@ -154,7 +154,7 @@ export default function AccessRequestConsole({ compact = false }: { compact?: bo
 
       <div className="space-y-2">
         {visible.map((row) => (
-          <article key={row.id} className="rounded-xl border border-line bg-canvas/40 p-4">
+          <article key={row.id} className="border border-line bg-canvas/60 p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">

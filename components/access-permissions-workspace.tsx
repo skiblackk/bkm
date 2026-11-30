@@ -135,14 +135,24 @@ export default function AccessPermissionsWorkspace() {
       <div className="rounded-2xl border border-navy/15 bg-white p-5 shadow-panel">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div className="eyebrow">Access governance</div>
-            <h2 className="mt-1 text-lg font-semibold tracking-[-0.03em] text-navy">Access &amp; permissions management</h2>
+            <div className="font-display text-[11px] italic tracking-[0.02em] text-gold">Access governance</div>
+            <h2 className="mt-1.5 font-display text-[23px] leading-tight tracking-[-0.01em] text-navy">Access &amp; permissions management</h2>
             <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">Role templates, individual grants, restrictions and temporary access — stored in the database and enforced by every API and every row-level policy.</p>
           </div>
-          <div className="flex gap-2">
-            {(['employees', 'roles', 'requests'] as const).map((id) => (
-              <button key={id} type="button" onClick={() => setTab(id)} className={`rounded-full px-3.5 py-1.5 text-[11px] font-bold ${tab === id ? 'bg-navy text-white' : 'border border-line text-slate-600 hover:border-gold'}`}>
-                {id === 'employees' ? 'Employees' : id === 'roles' ? 'Role templates' : `Access requests${requests.length ? ` (${requests.length})` : ''}`}
+          {/* One bordered control, square like the Operations switch, so a
+              person reads it as part of the same product rather than a widget
+              borrowed from another screen. */}
+          <div className="flex items-stretch border border-line-strong bg-white shadow-[var(--lift-1)]">
+            {(['employees', 'roles', 'requests'] as const).map((id, index) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`relative px-4 py-2 text-[10.5px] font-semibold uppercase tracking-[0.13em] transition-colors duration-150 ${index ? 'border-l border-line-strong' : ''} ${tab === id ? 'bg-navy text-white' : 'text-slate-500 hover:bg-canvas hover:text-navy'}`}
+              >
+                {id === 'employees' ? 'Employees' : id === 'roles' ? 'Role templates' : 'Access requests'}
+                {id === 'requests' && requests.length > 0 && <span className="ml-1.5 text-gold">{requests.length}</span>}
+                {tab === id && <span className="absolute inset-x-0 bottom-0 h-[2px] bg-gold" />}
               </button>
             ))}
           </div>
@@ -292,7 +302,7 @@ export default function AccessPermissionsWorkspace() {
 
       {tab === 'requests' && (
         <div className="rounded-2xl border border-line bg-white p-5 shadow-panel">
-          <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500">Pending access requests</div>
+          <div className="text-[9.5px] font-semibold uppercase tracking-[0.17em] text-slate-400">Pending access requests</div>
           <div className="mt-3 divide-y divide-line">
             {requests.map((r) => (
               <div key={r.id} className="flex flex-wrap items-center gap-3 py-3">

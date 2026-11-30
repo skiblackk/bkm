@@ -2,12 +2,33 @@
 @tailwind components;
 @tailwind utilities;
 
-:root { --ink: #172033; --navy: #14233b; --muted: #667085; --canvas: #f4f2ed; --panel: #fffefa; --line: #dddcd5; --teal: #1f7468; --teal-deep: #14544e; --amber: #a97819; --gold: #c89a42; --danger: #ad4a4d; --green: #2d7659; }
+/*
+ * The palette has three jobs, and they must not be confused:
+ *   canvas  — a warm paper that makes white panels look printed, not pasted
+ *   ink     — a near-black navy for text and, sparingly, for surfaces
+ *   gold    — a single accent, used as a hairline and a marker, never a fill
+ *
+ * Earlier revisions mixed the legacy blue (--navy #111743 from the Tailwind
+ * config) with the newer slate-navy header, so two different navies sat on the
+ * same screen. Everything is now derived from this block.
+ */
+:root {
+  --ink: #171b26; --ink-soft: #3d4453; --navy: #14233b; --navy-deep: #0e1828;
+  --muted: #6b7280; --canvas: #f5f3ee; --canvas-sunk: #efece4; --panel: #ffffff;
+  --line: #e2e0d8; --line-strong: #cfccc1;
+  --teal: #1f7468; --teal-deep: #14544e; --amber: #a97819; --gold: #c89a42; --gold-soft: #f6efe1;
+  --danger: #ad4a4d; --green: #2d7659;
+  /* elevation: a hairline, a contact shadow and a diffuse shadow. One layer of
+     each reads as paper on a desk; a single blur reads as a div. */
+  --lift-1: 0 1px 1px rgba(20,35,59,.03), 0 2px 4px rgba(20,35,59,.03), 0 12px 28px -12px rgba(20,35,59,.10);
+  --lift-2: 0 1px 1px rgba(20,35,59,.04), 0 4px 8px rgba(20,35,59,.04), 0 24px 48px -18px rgba(20,35,59,.18);
+  --lift-3: 0 1px 2px rgba(20,35,59,.06), 0 18px 40px -12px rgba(20,35,59,.28);
+}
 * { box-sizing: border-box; }
 html { background: var(--canvas); }
 /* clip, not hidden: a wide element clips without turning the document into a
    horizontal scroller, which would scroll the fixed admin rail off screen. */
-body { margin: 0; overflow-x: clip; color: var(--ink); background: var(--canvas); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+body { margin: 0; overflow-x: clip; color: var(--ink); background: var(--canvas); font-family: var(--font-sans), Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; font-feature-settings: "cv05" 1, "ss01" 1; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 input, select, textarea { border-radius: .45rem; }
@@ -63,12 +84,16 @@ button:active { transform: translateY(1px); }
 .statement-table .muted-row td { color: #8a919b; font-style: italic; }
 
 @layer components {
-  .field { @apply w-full rounded-md border border-line bg-white px-3 py-2.5 text-xs text-ink outline-none transition-colors placeholder:text-slate-400; }
-  .field:focus { @apply border-teal-500; }
+  /* Inputs are set like ruled lines on a form: a hairline, generous padding and
+     a single gold focus rule. No rounded pills, no grey fill. */
+  .field { @apply w-full border border-line-strong bg-white px-3.5 py-3 text-[12px] text-ink shadow-[0_1px_0_rgba(20,35,59,.02)] outline-none transition-colors placeholder:text-slate-400; }
+  .field:hover { @apply border-slate-400; }
+  .field:focus { @apply border-gold bg-white; box-shadow: 0 0 0 3px rgba(200,154,66,.13); }
   .field:disabled, .field[readonly] { @apply bg-slate-50 text-slate-500; }
   .field.min-h-24 { min-height: 6rem; }
-  input.field.py-3, select.field.py-3 { padding-top: .75rem; padding-bottom: .75rem; }
-  .panel { @apply rounded-[8px] border border-line bg-white shadow-panel; position: relative; overflow: hidden; } .panel::before { content: ''; position: absolute; inset: 0 0 auto; height: 1px; background: var(--gold); opacity: .55; pointer-events: none; } .eyebrow { @apply text-[10px] font-semibold uppercase tracking-[0.17em] text-slate-500; } .section-title { @apply text-[15px] font-semibold tracking-[-0.01em] text-ink; } .status-dot { @apply inline-block h-2 w-2 rounded-full; } .tabular { font-variant-numeric: tabular-nums; } }
+  /* .field already carries py-3; the old py-3 override is redundant and now
+     circular for PostCSS. */
+  .panel { border: 1px solid var(--line); background: var(--panel); box-shadow: var(--lift-1); position: relative; overflow: hidden; } .panel::before { content: ''; position: absolute; inset: 0 0 auto; height: 1px; background: linear-gradient(90deg, var(--gold), rgba(200,154,66,.35) 55%, transparent); opacity: .7; pointer-events: none; } .eyebrow { font-family: var(--font-display), ui-serif, Georgia, serif; font-style: italic; font-size: 11px; font-weight: 400; letter-spacing: .02em; color: var(--gold); } .section-title { @apply text-[15px] font-semibold tracking-[-0.01em] text-ink; } .status-dot { @apply inline-block h-2 w-2 rounded-full; } .tabular { font-variant-numeric: tabular-nums; } }
 
 @media (max-width: 767px) {
   .executive-brief__header { display: block; padding: 1.5rem 1.25rem 1.25rem; }
