@@ -1,0 +1,47 @@
+/**
+ * The command centre's sections, in one place.
+ *
+ * Four sections rather than six. The old bar had Overview, People, Communications,
+ * Finance, User management and Access side by side, which read as six equally
+ * urgent things. Nothing was removed — users and access now sit together under
+ * Team & access, because they are one question ("who is here and what may they
+ * do?"), and the six old addresses still resolve.
+ */
+export type AdminTabId = 'overview' | 'people' | 'operations' | 'team';
+
+export type AdminTab = {
+  id: AdminTabId;
+  label: string;
+  blurb: string;
+  /** Older URLs that should still land on this section. */
+  aliases: string[];
+};
+
+export const ADMIN_TABS: readonly AdminTab[] = [
+  { id: 'overview', label: 'Overview', blurb: 'Today at a glance', aliases: [] },
+  { id: 'people', label: 'People', blurb: 'Attendance and the team', aliases: [] },
+  { id: 'operations', label: 'Operations', blurb: 'Finance and communications', aliases: ['finance', 'communications'] },
+  { id: 'team', label: 'Team & access', blurb: 'Accounts, permissions, audit', aliases: ['users', 'access'] },
+];
+
+const BY_ID = new Map(ADMIN_TABS.map((tab) => [tab.id, tab]));
+const BY_ALIAS = new Map<string, AdminTabId>(
+  ADMIN_TABS.flatMap((tab) => tab.aliases.map((alias) => [alias, tab.id] as [string, AdminTabId])),
+);
+
+/** Resolve anything a URL might carry — current id, old id, or junk. */
+export function resolveAdminTab(value: string | null | undefined): AdminTabId {
+  if (value && BY_ID.has(value as AdminTabId)) return value as AdminTabId;
+  if (value && BY_ALIAS.has(value)) return BY_ALIAS.get(value) as AdminTabId;
+  return 'overview';
+}
+
+/** Which sub-view inside a section a deep link asks for. */
+export type OperationsView = 'finance' | 'comms';
+export function resolveOperationsView(search: string): OperationsView {
+  const params = new URLSearchParams(search);
+  const wanted = params.get('tab');
+  if (wanted === 'communications') return 'comms';
+  if (params.get('view') === 'comms') return 'comms';
+  return 'finance';
+}

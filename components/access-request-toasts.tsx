@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BellRing, Check, KeyRound, Loader2, ThumbsDown, X } from 'lucide-react';
+import { ArrowRight, BellRing, Check, KeyRound, Loader2, ThumbsDown, X } from 'lucide-react';
 
 /**
  * The pop-up an administrator sees the moment a permission request is raised.
@@ -113,47 +113,62 @@ export default function AccessRequestToasts() {
 
   if (!queue.length && !notice) return null;
 
+  // One toast at a time. Four stacked cards covered a third of the screen and
+  // made the command centre feel like an alarm system; the rest of the queue is
+  // one quiet line that opens the requests screen, where they are all listed
+  // together with the same Grant/Decline buttons.
+  const [head, ...rest] = queue;
+
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[min(92vw,380px)] flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-[76px] right-4 z-[60] flex w-[min(92vw,380px)] flex-col gap-2">
       {notice && (
         <div className="pointer-events-auto flex items-start gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-[11px] font-semibold text-emerald-800 shadow-deep">
           <Check size={13} className="mt-0.5 shrink-0" /><span className="flex-1">{notice}</span>
           <button type="button" onClick={() => setNotice('')}><X size={12} /></button>
         </div>
       )}
-      {queue.map((row) => (
-        <article key={row.id} className="pointer-events-auto rounded-xl border border-gold/50 bg-white p-3 shadow-deep">
+      {head && (
+        <article key={head.id} className="pointer-events-auto rounded-xl border border-gold/50 bg-white p-3 shadow-deep">
           <div className="flex items-start gap-2">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gold/20 text-navy"><BellRing size={15} /></span>
             <div className="min-w-0 flex-1">
               <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-amber-600">Permission request</div>
-              <div className="mt-0.5 text-xs font-bold leading-4 text-navy">{row.requestedByName} wants {row.permissionLabel}</div>
-              <div className="mt-0.5 text-[10px] uppercase tracking-[0.08em] text-slate-400">{row.requestedByRole}</div>
-              {row.reason && <p className="mt-1 line-clamp-3 text-[11px] leading-4 text-slate-600">{row.reason}</p>}
+              <div className="mt-0.5 text-xs font-bold leading-4 text-navy">{head.requestedByName} wants {head.permissionLabel}</div>
+              <div className="mt-0.5 text-[10px] uppercase tracking-[0.08em] text-slate-400">{head.requestedByRole}</div>
+              {head.reason && <p className="mt-1 line-clamp-3 text-[11px] leading-4 text-slate-600">{head.reason}</p>}
             </div>
-            <button type="button" onClick={() => dismiss(row.id)} className="text-slate-400 hover:text-navy" aria-label="Dismiss"><X size={13} /></button>
+            <button type="button" onClick={() => dismiss(head.id)} className="text-slate-400 hover:text-navy" aria-label="Dismiss"><X size={13} /></button>
           </div>
           <div className="mt-2 flex gap-1.5">
             <button
               type="button"
-              disabled={busy === row.id}
-              onClick={() => void decide(row, 'Approved')}
+              disabled={busy === head.id}
+              onClick={() => void decide(head, 'Approved')}
               className="flex h-7 flex-1 items-center justify-center gap-1 rounded-md bg-navy px-2 text-[10px] font-bold text-white disabled:opacity-50"
             >
-              {busy === row.id ? <Loader2 size={10} className="animate-spin" /> : <KeyRound size={10} />} Grant
+              {busy === head.id ? <Loader2 size={10} className="animate-spin" /> : <KeyRound size={10} />} Grant
             </button>
             <button
               type="button"
-              disabled={busy === row.id}
-              onClick={() => void decide(row, 'Rejected')}
+              disabled={busy === head.id}
+              onClick={() => void decide(head, 'Rejected')}
               className="flex h-7 items-center justify-center gap-1 rounded-md border border-line px-2 text-[10px] font-bold text-slate-600 hover:border-red-300 hover:text-red-700 disabled:opacity-50"
             >
               <ThumbsDown size={10} /> Decline
             </button>
-            <a href="/admin?tab=access" className="flex h-7 items-center rounded-md border border-line px-2 text-[10px] font-bold text-navy hover:border-gold">Open</a>
+            <a href="/admin?tab=access&view=requests" className="flex h-7 items-center rounded-md border border-line px-2 text-[10px] font-bold text-navy hover:border-gold">Open</a>
           </div>
         </article>
-      ))}
+      )}
+      {rest.length > 0 && (
+        <a
+          href="/admin?tab=access&view=requests"
+          className="pointer-events-auto flex items-center justify-between rounded-xl border border-line bg-white/95 px-3 py-2 text-[11px] font-semibold text-navy shadow-deep backdrop-blur transition hover:border-gold"
+        >
+          <span>{rest.length} more {rest.length === 1 ? 'request' : 'requests'} waiting</span>
+          <span className="flex items-center gap-1 text-slate-400">Review <ArrowRight size={11} /></span>
+        </a>
+      )}
     </div>
   );
 }

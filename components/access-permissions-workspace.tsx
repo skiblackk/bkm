@@ -10,7 +10,17 @@ interface RoleRow { id: string; name: string; description: string; is_system_rol
 interface RequestRow { id: string; request_type: string; resource_type: string; reason: string; status: string; requested_by: string; created_at: string }
 
 export default function AccessPermissionsWorkspace() {
-  const [tab, setTab] = useState<'employees' | 'roles' | 'requests'>('employees');
+  // A notification deep-link ("/admin?tab=access&view=requests") must land on the
+  // screen it was written for. The old ?tab=access opened this workspace, and
+  // ?view=requests asked for the requests sub-tab; without this every such link
+  // — including the ones in the bell and the approval reminders — opened the
+  // employee list instead.
+  const [tab, setTab] = useState<'employees' | 'roles' | 'requests'>(() => {
+    if (typeof window === 'undefined') return 'employees';
+    const params = new URLSearchParams(window.location.search);
+    const view = params.get('view') ?? params.get('sub');
+    return view === 'requests' ? 'requests' : view === 'roles' ? 'roles' : 'employees';
+  });
   const [users, setUsers] = useState<UserRow[]>([]);
   const [catalogue, setCatalogue] = useState<CatalogueEntry[]>([]);
   const [roles, setRoles] = useState<RoleRow[]>([]);

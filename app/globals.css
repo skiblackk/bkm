@@ -5,7 +5,9 @@
 :root { --ink: #172033; --navy: #14233b; --muted: #667085; --canvas: #f4f2ed; --panel: #fffefa; --line: #dddcd5; --teal: #1f7468; --teal-deep: #14544e; --amber: #a97819; --gold: #c89a42; --danger: #ad4a4d; --green: #2d7659; }
 * { box-sizing: border-box; }
 html { background: var(--canvas); }
-body { margin: 0; color: var(--ink); background: var(--canvas); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+/* clip, not hidden: a wide element clips without turning the document into a
+   horizontal scroller, which would scroll the fixed admin rail off screen. */
+body { margin: 0; overflow-x: clip; color: var(--ink); background: var(--canvas); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 input, select, textarea { border-radius: .45rem; }
