@@ -32,10 +32,12 @@ Only **state changes** are sent: one alert when a check starts failing, one
 1. **On use** — every signed-in page view refreshes `/api/auth/session`; at most one
    sweep runs every fifteen minutes per warm server instance. This is enough for a
    normal working day with no extra setup.
-2. **On schedule** — a quiet-hours cron calls `POST /api/monitor` with
-   `x-bkm-cron: $BKM_MONITOR_CRON_SECRET`. Without that secret set, only an
-   administrator session can trigger a sweep, and the odd account cannot be used to
-   make BKM spam AgentPlus.
+2. **On schedule** — `pg_cron` job `bkm-agentplus-monitor` (migration 023) posts to
+   `POST /api/monitor` every fifteen minutes, all week, with
+   `x-bkm-cron: $BKM_MONITOR_CRON_SECRET`, so quiet hours are covered too. The
+   secret is generated in the database; read it with
+   `select public.bkm_monitor_cron_secret();` and set it on the `bkm` project.
+   Without that variable the cron call gets a 401 and nothing else happens.
 
 ## Endpoints
 
