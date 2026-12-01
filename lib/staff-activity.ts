@@ -7,6 +7,7 @@
  * as the session closes, or the trail stops making sense.
  */
 import { createSupabaseAdminClient } from './supabase/admin';
+import { businessDate, minutesFromClock } from './business-clock';
 import type { DemoSession } from './auth';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -113,6 +114,130 @@ export async function pingStaffSession(session: DemoSession) {
     .is('signed_out_at', null)
     .maybeSingle();
   return mapSession((data ?? null) as Record<string, unknown> | null);
+}
+
+/* ------------------------------------------------------------- working day */
+
+export type DayRecord = {
+  id: string;
+  staffId: string;
+  date: string;
+  status: string;
+  checkIn: string | null;
+  checkOut: string | null;
+  note: string | null;
+  durationMinutes: number | null;
+};
+
+export type OpenedDay = {
+  session: StaffSessionRow | null;
+  attendance: DayRecord | null;
+  /** True only on the call that created the register row — i.e. the real check-in. */
+  created: boolean;
+  /** True when the person had already opened today (a re-login, not a new day). */
+  alreadyOpen: boolean;
+};
+
+function mapDay(row: Record<string, unknown> | null | undefined): DayRecord | null {
+  if (!row || !row.id) return null;
+  return {
+    id: String(row.id),
+    staffId: String(row.staff_id),
+    date: String(row.attendance_date ?? '').slice(0, 10),
+    status: String(row.status ?? ''),
+    checkIn: row.check_in ? String(row.check_in).slice(0, 5) : null,
+    checkOut: row.check_out ? String(row.check_out).slice(0, 5) : null,
+    note: row.note ? String(row.note) : null,
+    durationMinutes: typeof row.duration_minutes === 'number' ? row.duration_minutes : null,
+  };
+}
+
+export function calendarDay(): string {
+  return businessDate();
+}
+
+/**
+ * Open the caller's working day.
+ *
+ * Checking in is a property of the calendar day, not of a browser session:
+ * signing out in the afternoon and back in at five must not ask for a second
+ * check-in, and must not produce a second register row. The database routine
+ * decides both, so two tabs racing each other still land on one record.
+ */
+export async function openWorkingDay(session: DemoSession, userAgent: string | null, note: string | null): Promise<OpenedDay | null> {
+  const userId = session.staffId ?? session.account;
+  if (!UUID.test(userId)) return null;
+  const admin = db();
+  const today = calendarDay();
+
+  const { data, error } = await admin.rpc('bkm_open_day', {
+    p_user_id: userId,
+    p_day: today,
+    p_note: note,
+    p_user_name: session.name,
+    p_user_role: session.role,
+    p_user_agent: userAgent ? userAgent.slice(0, 400) : null,
+  });
+  if (error) throw new Error(error.message);
+
+  const result = (data ?? {}) as { attendance?: Record<string, unknown> | null; session?: Record<string, unknown> | null; created?: boolean };
+  const attendance = mapDay(result.attendance ?? null);
+
+  // A first check-in of the day is also the moment a late arrival is worth a
+  // word to the administrators — the same rule the manual path uses.
+  if (result.created && attendance?.checkIn) {
+    try {
+      const { data: settingsRow } = await admin.from('attendance_settings').select('reporting_deadline').maybeSingle();
+      const deadline = String(settingsRow?.reporting_deadline ?? '09:30:00').slice(0, 5);
+      if (minutesFromClock(attendance.checkIn) > minutesFromClock(deadline)) {
+        const { notifyLateArrival } = await import('./attendance-alerts');
+        await notifyLateArrival(userId, today);
+      }
+    } catch {
+      /* an alert must never fail the check-in */
+    }
+  }
+
+  return {
+    session: mapSession((result.session ?? null) as Record<string, unknown> | null),
+    attendance,
+    created: result.created === true,
+    alreadyOpen: !result.created,
+  };
+}
+
+/** Today's register row for the caller, if they have one. */
+export async function currentDay(session: DemoSession): Promise<DayRecord | null> {
+  const userId = session.staffId ?? session.account;
+  if (!UUID.test(userId)) return null;
+  const { data } = await db()
+    .from('attendance_records')
+    .select('*')
+    .eq('staff_id', userId)
+    .eq('attendance_date', calendarDay())
+    .maybeSingle();
+  return mapDay((data ?? null) as Record<string, unknown> | null);
+}
+
+/**
+ * Close the caller's day: one check-out, written to the register and the
+ * session together. Closing an already-closed day is a no-op, not an error —
+ * a double click must not look like a failure to the person clicking.
+ */
+export async function closeWorkingDay(session: DemoSession, note: string | null): Promise<{ session: StaffSessionRow | null; attendance: DayRecord | null }> {
+  const userId = session.staffId ?? session.account;
+  if (!UUID.test(userId)) throw new Error('Your account is not a provisioned staff profile.');
+  const { data, error } = await db().rpc('bkm_close_day', {
+    p_user_id: userId,
+    p_note: note,
+    p_kind: 'checked_out',
+  });
+  if (error) throw new Error(error.message);
+  const result = (data ?? {}) as { attendance?: Record<string, unknown> | null; session?: Record<string, unknown> | null };
+  return {
+    session: mapSession((result.session ?? null) as Record<string, unknown> | null),
+    attendance: mapDay(result.attendance ?? null),
+  };
 }
 
 /** The caller's open session, if any. */

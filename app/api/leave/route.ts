@@ -69,7 +69,7 @@ export async function POST(request: Request) {
       const { error } = await admin.from('leave_requests').update({ status: decision, decided_by: session.account, decision_note: String(input.note ?? '').slice(0, 500), decided_at: new Date().toISOString() }).eq('id', id);
       if (error) return NextResponse.json({ error: error.message }, { status: 400 });
       await recordAudit({ actorId: session.account, actorName: session.name, actorRole: session.role, action: 'leave_decision', targetType: 'LeaveRequest', targetId: id, detail: `${decision}: ${row.leave_type} ${row.starts_on} → ${row.ends_on}`, severity: 'change' });
-      await admin.from('notifications').insert({ recipient_id: row.user_id, category: 'leave', priority: 'normal', title: `Leave ${decision.toLowerCase()}`, body: `${row.leave_type} leave ${row.starts_on} → ${row.ends_on} was ${decision.toLowerCase()}.`, link_path: '/workspace', related_type: 'leave_request', related_id: id }).then(() => undefined, () => undefined);
+      await admin.from('notifications').insert({ recipient_id: row.user_id, category: 'leave', priority: 'normal', title: `Leave ${decision.toLowerCase()}`, body: `${row.leave_type} leave ${row.starts_on} → ${row.ends_on} was ${decision.toLowerCase()}.`, link_path: '/', related_type: 'leave_request', related_id: id }).then(() => undefined, () => undefined);
       return NextResponse.json({ ok: true });
     }
     return NextResponse.json({ error: 'Unsupported leave action.' }, { status: 400 });

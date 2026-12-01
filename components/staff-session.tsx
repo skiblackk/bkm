@@ -25,6 +25,16 @@ type SessionRecord = {
   online: boolean;
 };
 
+type DayRecord = {
+  id: string;
+  date: string;
+  status: string;
+  checkIn: string | null;
+  checkOut: string | null;
+  note: string | null;
+  durationMinutes: number | null;
+};
+
 type GateState = 'loading' | 'arrive' | 'ready' | 'blocked';
 
 function clockLabel(iso: string | null | undefined) {
@@ -45,12 +55,15 @@ async function call(action: string, payload: Record<string, unknown> = {}) {
   return body;
 }
 
-/** Ask the server for the current session record. */
-async function fetchSession(): Promise<SessionRecord | null> {
+/** Ask the server for the current session record and today's register row. */
+async function fetchDay(): Promise<{ session: SessionRecord | null; today: DayRecord | null }> {
   const response = await fetch('/api/staff', { cache: 'no-store' });
-  if (!response.ok) return null;
+  if (!response.ok) return { session: null, today: null };
   const body = await response.json().catch(() => ({}));
-  return (body?.staffSession ?? null) as SessionRecord | null;
+  return {
+    session: (body?.staffSession ?? null) as SessionRecord | null,
+    today: (body?.today ?? null) as DayRecord | null,
+  };
 }
 
 /**
@@ -62,8 +75,9 @@ export function useStaffSession(active: boolean) {
   // Nothing is asked of the server until there is a signed-in session: before
   // that the workspace is still showing the sign-in screen, and a 401 there
   // would be read as "this person's day cannot be opened".
-  const [state, setState] = useState<GateState>(active ? 'loading' : 'loading');
+  const [state, setState] = useState<GateState>('loading');
   const [record, setRecord] = useState<SessionRecord | null>(null);
+  const [today, setToday] = useState<DayRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const heartbeat = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -71,10 +85,12 @@ export function useStaffSession(active: boolean) {
     setState('loading');
     setError(null);
     try {
-      // Opening is idempotent: signing in on a second device reuses the open
-      // session instead of creating a parallel one.
+      // Opening is idempotent at the database: the register row for today is
+      // created once, the session row is reused, and a second click or a second
+      // sign-in returns the same check-in time rather than a second record.
       const body = await call('open');
       setRecord(body?.staffSession ?? null);
+      setToday((body?.attendance ?? null) as DayRecord | null);
       setState('ready');
     } catch (cause) {
       // A profile that is not provisioned in the database cannot hold a session.
@@ -86,8 +102,9 @@ export function useStaffSession(active: boolean) {
   }, []);
 
   const refresh = useCallback(async () => {
-    const next = await fetchSession().catch(() => null);
-    if (next) setRecord(next);
+    const next = await fetchDay().catch(() => ({ session: null, today: null }));
+    if (next.today) setToday(next.today);
+    if (next.session) setRecord(next.session);
     return next;
   }, []);
 
@@ -98,35 +115,47 @@ export function useStaffSession(active: boolean) {
     // so there is exactly one record of the person leaving.
     const body = await call('close', { kind: 'checked_out', note: trimmed || 'Checked out from the workspace' });
     setRecord(body?.staffSession ?? null);
+    if (body?.attendance) setToday(body.attendance as DayRecord);
     return body?.staffSession as SessionRecord | null;
   }, []);
 
   useEffect(() => {
-    if (!active) { setState('loading'); setRecord(null); return; }
+    if (!active) { setState('loading'); setRecord(null); setToday(null); return; }
     let cancelled = false;
     void (async () => {
       const existing = await refresh();
       if (cancelled) return;
-      if (existing && !existing.signedOutAt) {
+      // The gate is about the calendar day, not about the presence row. A
+      // person who checked in this morning, checked out and signed back in has
+      // already opened today: let them straight in. Only someone with no
+      // check-in today — and no check-out either — is asked to start the day.
+      if (existing.today?.checkIn) {
+        // Already started today. Re-open presence so the "on duty" board is
+        // right for this browser — the database will reuse today's register row
+        // and cannot create a second check-in.
+        await open();
+        return;
+      }
+      if (existing.session && !existing.session.signedOutAt) {
         setState('ready');
         return;
       }
-      // No open session. The day is opened by the person, not by the page —
-      // otherwise arriving at the workspace would count as checking in and the
-      // gate would be decoration.
       setState('arrive');
     })();
     return () => { cancelled = true; };
   }, [active, open, refresh]);
 
   useEffect(() => {
-    if (!active || state !== 'ready') return;
+    // The presence ping belongs to the open session. Someone who is checked in
+    // and working from a second tab after closing the first is still present,
+    // so the day record is enough to keep the heartbeat honest.
+    if (!active || state !== 'ready' || !record) return;
     const tick = () => { void call('ping').catch(() => undefined); };
     heartbeat.current = setInterval(tick, 60_000);
     return () => { if (heartbeat.current) clearInterval(heartbeat.current); };
   }, [active, state]);
 
-  return { state, record, error, open, refresh, checkOut, setState };
+  return { state, record, today, error, open, refresh, checkOut, setState };
 }
 
 /** The arrival screen — every role, administrators included. */
@@ -145,8 +174,8 @@ export function ArrivalGate({ session, busy, error, onArrive }: {
         <div className="eyebrow mt-5">Start of day</div>
         <h1 className="mt-2 text-2xl font-semibold tracking-[-0.04em] text-navy">Check in before you start work</h1>
         <p className="mt-3 text-sm leading-6 text-slate-500">
-          Good morning, {session.name}. Checking in opens your session for {new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })} and shows the team that you are available.
-          <span className="mt-2 block font-medium text-navy">You will be asked to check out before you sign out.</span>
+          {session.name}, you have not started today yet. Checking in opens {new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })} on your attendance record and shows the team that you are available.
+          <span className="mt-2 block font-medium text-navy">One check-in a day. Signing in later today will not ask you again.</span>
         </p>
         {error && <p className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">{error}</p>}
         <button

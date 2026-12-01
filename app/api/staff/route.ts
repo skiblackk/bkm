@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getDemoSession, hasPermission } from '@/lib/auth';
 import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
 import {
-  openStaffSession, pingStaffSession, closeStaffSession, currentStaffSession,
+  openWorkingDay, pingStaffSession, closeStaffSession, closeWorkingDay, currentStaffSession, currentDay,
   listStaffSessions, readActivity, listWhatsAppRecipients, normaliseWhatsAppNumber,
   whatsappChatLink,
 } from '@/lib/staff-activity';
@@ -51,6 +51,7 @@ export async function GET(request: Request) {
     scope: scope === 'team' && canSeeTeam ? 'team' : 'self',
     canSeeTeam,
     staffSession,
+    today: await currentDay(session).catch(() => null),
     sessions,
     recipients,
   });
@@ -66,8 +67,12 @@ export async function POST(request: Request) {
 
   try {
     if (action === 'open') {
-      const opened = await openStaffSession(session, request.headers.get('user-agent'));
-      return NextResponse.json({ staffSession: opened });
+      // Opening a day is the check-in, and both are idempotent: the register
+      // row for today is created once, the session row is reused, and calling
+      // this on every sign-in can never produce a second check-in or a second
+      // "on duty" entry.
+      const opened = await openWorkingDay(session, request.headers.get('user-agent'), body?.note ? String(body.note).slice(0, 300) : null);
+      return NextResponse.json({ staffSession: opened?.session ?? null, attendance: opened?.attendance ?? null, checkedInNow: opened?.created ?? false });
     }
 
     if (action === 'ping') {
@@ -76,18 +81,25 @@ export async function POST(request: Request) {
     }
 
     if (action === 'close') {
-      const closed = await closeStaffSession({
-        session,
-        kind: (String(body?.kind ?? 'signed_out') as 'signed_out' | 'checked_out' | 'forced'),
-        note: body?.note ? String(body.note).slice(0, 500) : undefined,
+      // One action closes both records: the register says when the day ended,
+      // the session says the person is no longer on duty. Repeating it is safe.
+      const note = body?.note ? String(body.note).slice(0, 500) : null;
+      const closedDay = await closeWorkingDay(session, note).catch(async () => {
+        const fallback = await closeStaffSession({
+          session,
+          kind: (String(body?.kind ?? 'signed_out') as 'signed_out' | 'checked_out' | 'forced'),
+          note: note ?? undefined,
+        });
+        return { session: fallback, attendance: null };
       });
+      const closed = closedDay.session;
       await recordAudit({
         actorId: session.account, actorName: session.name, actorRole: session.role,
         action: 'signed_out', targetType: 'Session', targetId: session.account,
         detail: body?.note ? `Signed out — ${String(body.note).slice(0, 200)}` : 'Signed out of the workspace',
         severity: 'info',
       });
-      return NextResponse.json({ staffSession: closed });
+      return NextResponse.json({ staffSession: closed, attendance: closedDay.attendance });
     }
 
     if (action === 'force-close') {

@@ -3,6 +3,7 @@
 import type React from 'react';
 import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { ADMIN_TABS, type AdminTabId } from '@/lib/admin-tabs';
+import NotificationCenter from './notification-center';
 
 /**
  * The frame the administrator works inside.
@@ -120,6 +121,7 @@ export function AdminHeader({ tab, setTab, date, pendingCount }: {
                 <ShieldCheck size={12} className="text-gold" /> {pendingCount} awaiting you
               </button>
             )}
+            <NotificationCenter />
             <span className="hidden items-center gap-1.5 text-[10.5px] uppercase tracking-[0.14em] text-slate-400 md:flex">
               <span className="relative flex h-1.5 w-1.5">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
