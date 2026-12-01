@@ -940,6 +940,18 @@ export async function deleteTask(taskId: string, actor: { id: string; canDeleteA
   const { data: removed, error } = await client.from('tasks').delete().eq('id', taskId).neq('status', 'Completed').select('id');
   if (error) throw new Error(error.message);
   if (!removed || removed.length === 0) throw new Error('That task could not be deleted — it may have just been completed.');
+
+  // Take the files with it. Storage does not cascade from a table row, so
+  // without this every deleted task leaves its attachments behind as
+  // unreachable objects that still count against the project.
+  try {
+    const { data: files } = await client.storage.from('task-files').list(taskId, { limit: 100 });
+    if (files && files.length > 0) {
+      await client.storage.from('task-files').remove(files.map((file) => `${taskId}/${file.name}`));
+    }
+  } catch {
+    /* a failed cleanup must not undo a successful delete */
+  }
   await client.from('activity_logs').insert({
     event_type: 'Status changed',
     description: `${task.title} was deleted`,
