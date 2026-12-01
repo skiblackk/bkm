@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getDemoSession, hasPermission } from '@/lib/auth';
 import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
 import {
-  openWorkingDay, pingStaffSession, closeStaffSession, closeWorkingDay, currentStaffSession, currentDay, markSessionLocked,
+  openWorkingDay, pingStaffSession, closeStaffSession, closeWorkingDay, currentStaffSession, sessionLockState, currentDay, markSessionLocked,
   listStaffSessions, readActivity, listWhatsAppRecipients, normaliseWhatsAppNumber,
   whatsappChatLink,
 } from '@/lib/staff-activity';
@@ -46,12 +46,19 @@ export async function GET(request: Request) {
     ? await listWhatsAppRecipients().catch(() => [])
     : [];
 
-  const current = await currentStaffSession(session).catch(() => null);
+  const [current, lockedAt] = await Promise.all([
+    currentStaffSession(session).catch(() => null),
+    sessionLockState(session).catch(() => null),
+  ]);
 
   return NextResponse.json({
     activity,
     scope: scope === 'team' && canSeeTeam ? 'team' : 'self',
     canSeeTeam,
+    // The lock is reported on the person, so the workspace and the admin
+    // console both learn about it even when no workday is open.
+    sessionLocked: Boolean(lockedAt),
+    lockedAt,
     staffSession: current,
     today: await currentDay(session).catch(() => null),
     sessions,

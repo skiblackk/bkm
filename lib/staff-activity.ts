@@ -196,6 +196,11 @@ export async function openWorkingDay(session: DemoSession, userAgent: string | n
   const result = (data ?? {}) as { attendance?: Record<string, unknown> | null; session?: Record<string, unknown> | null; created?: boolean };
   const attendance = mapDay(result.attendance ?? null);
 
+  // Deliberately no unlock here. This runs on every page load and on every
+  // automatic re-open of a day already started, so clearing the lock from it
+  // would let a refresh walk past the lock — which is the exact bug this
+  // release exists to fix. Only a password clears a lock.
+
   // A first check-in of the day is also the moment a late arrival is worth a
   // word to the administrators — the same rule the manual path uses.
   if (result.created && attendance?.checkIn) {
@@ -277,15 +282,44 @@ export async function markSessionLocked(session: DemoSession): Promise<string | 
   const userId = session.staffId ?? session.account;
   if (!UUID.test(userId)) return null;
   const admin = db();
+  // The person-level record is the authority: it exists whether or not a
+  // workday was opened, so opening the admin console straight after signing
+  // in is still lockable.
+  const { data, error } = await admin.rpc('bkm_lock_session', { p_user_id: userId });
+  if (!error && data) return String(data);
+  // Fall back to the session row for a deployment that has not run 027 yet.
   const now = new Date().toISOString();
-  const { data } = await admin
+  const { data: row } = await admin
     .from('staff_sessions')
     .update({ idle_since: now })
     .eq('user_id', userId)
     .is('signed_out_at', null)
     .select('id, idle_since')
     .maybeSingle();
-  return data?.idle_since ? String(data.idle_since) : null;
+  return row?.idle_since ? String(row.idle_since) : null;
+}
+
+/**
+ * Is this person's screen locked, whichever record says so?
+ *
+ * Used on every load of the workspace and the administrator console, so a
+ * refresh, a second tab, a restarted browser or a replayed cookie all meet
+ * the same answer.
+ */
+export async function sessionLockState(session: DemoSession): Promise<string | null> {
+  const userId = session.staffId ?? session.account;
+  if (!UUID.test(userId)) return null;
+  const admin = db();
+  const { data, error } = await admin.rpc('bkm_session_lock_state', { p_user_id: userId });
+  if (!error && data) return String(data);
+  if (error) {
+    // No 027 yet: fall back to the session-level flag and the age of the last
+    // heartbeat, which still catches a browser that simply stopped talking.
+    const row = await currentStaffSession(session);
+    if (row?.idleSince) return row.idleSince;
+    if (row && row.requiresUnlock) return row.lastSeenAt;
+  }
+  return null;
 }
 
 /**
@@ -298,12 +332,14 @@ export async function unlockStaffSession(session: DemoSession): Promise<boolean>
   const userId = session.staffId ?? session.account;
   if (!UUID.test(userId)) return false;
   const admin = db();
-  const { error } = await admin
+  const { error } = await admin.rpc('bkm_unlock_session', { p_user_id: userId });
+  if (!error) return true;
+  const { error: fallbackError } = await admin
     .from('staff_sessions')
     .update({ idle_since: null, last_seen_at: new Date().toISOString() })
     .eq('user_id', userId)
     .is('signed_out_at', null);
-  return !error;
+  return !fallbackError;
 }
 
 export async function closeStaffSession(input: {

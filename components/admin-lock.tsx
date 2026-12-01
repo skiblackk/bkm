@@ -37,7 +37,9 @@ export function AdminIdleLock({ session, children }: { session: Self; children: 
         const response = await fetch('/api/staff', { cache: 'no-store' });
         if (response.ok) {
           const payload = await response.json();
-          if (!cancelled) setServerLocked(Boolean(payload?.staffSession?.requiresUnlock));
+          if (!cancelled) {
+            setServerLocked(Boolean(payload?.sessionLocked) || Boolean(payload?.staffSession?.requiresUnlock));
+          }
         }
       } catch { /* an unreachable check must not lock the console forever */ }
       if (!cancelled) setReady(true);
@@ -48,10 +50,12 @@ export function AdminIdleLock({ session, children }: { session: Self; children: 
   const reportIdle = useCallback(() => {
     if (reported.current) return;
     reported.current = true;
+    // keepalive finishes the write even if the console is reloaded at once.
     void fetch('/api/staff', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'lock' }),
+      keepalive: true,
     }).catch(() => undefined);
   }, []);
 

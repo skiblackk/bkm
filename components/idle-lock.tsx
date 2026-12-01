@@ -100,8 +100,10 @@ export function useIdleLock(enabled: boolean, options: { onIdle?: () => void; se
   const reset = useCallback(() => {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
+      // Cover the screen at once: the protection must never wait on a network
+      // round trip. The server write is fired alongside it with keepalive, so
+      // it still lands if the person reloads in the same breath.
       setLocked(true);
-      // Tell the server too, so a refresh cannot walk past the lock.
       idleRef.current?.();
     }, IDLE_MS);
   }, []);

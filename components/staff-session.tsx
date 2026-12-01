@@ -58,13 +58,16 @@ async function call(action: string, payload: Record<string, unknown> = {}) {
 }
 
 /** Ask the server for the current session record and today's register row. */
-async function fetchDay(): Promise<{ session: SessionRecord | null; today: DayRecord | null }> {
+async function fetchDay(): Promise<{ session: SessionRecord | null; today: DayRecord | null; locked: boolean; lockedAt: string | null }> {
   const response = await fetch('/api/staff', { cache: 'no-store' });
-  if (!response.ok) return { session: null, today: null };
+  if (!response.ok) return { session: null, today: null, locked: false, lockedAt: null };
   const body = await response.json().catch(() => ({}));
   return {
     session: (body?.staffSession ?? null) as SessionRecord | null,
     today: (body?.today ?? null) as DayRecord | null,
+    // Reported on the person, so it holds even with no workday open.
+    locked: Boolean(body?.sessionLocked) || Boolean(body?.staffSession?.requiresUnlock),
+    lockedAt: (body?.lockedAt ?? null) as string | null,
   };
 }
 
@@ -109,18 +112,44 @@ export function useStaffSession(active: boolean) {
   }, []);
 
   const refresh = useCallback(async () => {
-    const next = await fetchDay().catch(() => ({ session: null, today: null }));
+    const next = await fetchDay().catch(() => ({ session: null, today: null, locked: false, lockedAt: null }));
     if (next.today) setToday(next.today);
     if (next.session) setRecord(next.session);
-    if (next.session) setServerLocked(Boolean(next.session.requiresUnlock));
+    // Sticky: once the server has said "locked", a later or reordered response
+    // must not quietly un-cover the screen. Only a password clears this.
+    setServerLocked((previous) => previous || next.locked);
     return next;
   }, []);
 
-  /** Tell the server the session is idle, then let the caller cover the screen. */
+  /**
+   * Record the lock on the server.
+   *
+   * Fire-and-forget on purpose: the overlay is already up, and a lock that
+   * depended on this call succeeding would fail on a bad connection — exactly
+   * when someone has walked away from an unattended machine.
+   *
+   * `keepalive` is what makes it survive the reload that used to defeat the
+   * lock: the browser finishes the request even as the page is torn down, so
+   * the server knows before the next load arrives.
+   */
   const lock = useCallback(async () => {
     setPaused(true);
     setServerLocked(true);
-    await call('lock').catch(() => undefined);
+    const send = () => fetch('/api/staff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'lock' }),
+      keepalive: true,
+    });
+    try {
+      const response = await send();
+      if (!response.ok) throw new Error(String(response.status));
+    } catch {
+      // A beacon is the last resort during unload; cookies still travel with it.
+      try {
+        navigator.sendBeacon('/api/staff', new Blob([JSON.stringify({ action: 'lock' })], { type: 'application/json' }));
+      } catch { /* nothing further to try */ }
+    }
   }, []);
 
   /**
@@ -161,7 +190,8 @@ export function useStaffSession(active: boolean) {
       if (cancelled) return;
       // Idle for longer than the policy (or explicitly locked): the screen is
       // covered before anything else is rendered.
-      setServerLocked(Boolean(existing.session?.requiresUnlock));
+      setServerLocked((previous) => previous || existing.locked);
+      if (existing.locked) setPaused(true);
       // The gate is about the calendar day, not about the presence row. A
       // person who checked in this morning, checked out and signed back in has
       // already opened today: let them straight in. Only someone with no

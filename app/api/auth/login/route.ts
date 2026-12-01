@@ -58,5 +58,15 @@ export async function POST(request: Request) {
   if (!session) { await supabase.auth.signOut(); return NextResponse.json({ error: 'Your account is authenticated but has no active BKM profile. Ask an administrator to provision access.' }, { status: 403 }); }
   const approval = await ensureAccountApproved(session.account);
   if (!approval.ok) { await supabase.auth.signOut(); return NextResponse.json({ error: approval.message }, { status: 403 }); }
+
+  // Signing in is proof of presence: a lock left behind by an earlier session
+  // must not follow someone past a password they have just typed. The lock
+  // still holds against a refresh, a second tab or a replayed cookie, which
+  // are the cases that need it.
+  try {
+    const { unlockStaffSession } = await import('@/lib/staff-activity');
+    await unlockStaffSession(session);
+  } catch { /* an unlucky lock write must not fail the sign-in */ }
+
   return NextResponse.json({ session });
 }
