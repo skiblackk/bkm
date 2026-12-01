@@ -1,6 +1,6 @@
 import { hasSupabaseConfiguration } from './runtime-mode';
 import * as production from './supabase-repository';
-import type { DemoSnapshot, InternalMessage, Quotation, ReportRecord, TaskPriority, TaskStatus } from './types';
+import type { DemoSnapshot, InternalMessage, Quotation, ReportRecord, TaskAttachment, TaskPriority, TaskStatus } from './types';
 import type { AccountingSnapshot, DocumentExtraction, JournalEntry } from './extended-types';
 import type { AuditEvent } from './access-control';
 
@@ -162,12 +162,47 @@ export async function issueReceipt(paymentId: string, notes: string, actor?: Cli
   return production.issueReceipt(paymentId, notes, actor);
 }
 
-export async function updateTask(taskId: string, patch: { status?: TaskStatus; assignedTo?: string }) {
+export async function updateTask(taskId: string, patch: {
+  status?: TaskStatus;
+  actor?: { id: string; canEditAny: boolean };
+  assignedTo?: string;
+  completionNotes?: string;
+  priority?: TaskPriority;
+  dueDate?: string;
+  startDate?: string;
+  departmentId?: string;
+  attachmentLinks?: TaskAttachment[];
+}) {
   assertRepositoryReady();
   return production.updateTask(taskId, patch);
 }
 
-export async function createTask(input: { title: string; description?: string; clientId?: string; engagementId?: string; assignedTo?: string; priority?: TaskPriority; dueDate?: string }) {
+/** A task can be deleted only by its author, its assignee before work starts, or a
+ * holder of delete_team_tasks. The repository enforces it as well as the API. */
+export async function deleteTask(taskId: string, actor: { id: string; canDeleteAny: boolean }) {
+  assertRepositoryReady();
+  return production.deleteTask(taskId, actor);
+}
+
+/** Comments inherit the task's visibility; you cannot comment on work you cannot see. */
+export async function addTaskComment(taskId: string, body: string, author: { id: string; name: string }) {
+  assertRepositoryReady();
+  return production.addTaskComment(taskId, body, author);
+}
+
+export async function createTask(input: {
+  title: string;
+  description?: string;
+  clientId?: string;
+  engagementId?: string;
+  assignedTo?: string;
+  priority?: TaskPriority;
+  dueDate?: string;
+  startDate?: string;
+  departmentId?: string;
+  attachmentLinks?: TaskAttachment[];
+  createdBy?: string;
+}) {
   assertRepositoryReady();
   return production.createTask(input);
 }

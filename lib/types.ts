@@ -113,6 +113,12 @@ export interface Engagement {
   reviewNote: string;
 }
 
+/** A file the task points at. Uploads are not built yet; these are links. */
+export interface TaskAttachment {
+  name: string;
+  url: string;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -124,6 +130,12 @@ export interface Task {
   dueDate: string;
   status: TaskStatus;
   updatedAt: string;
+  /** Who raised it. Empty on older rows written before this was recorded. */
+  createdBy: string;
+  startDate: string;
+  completionNotes: string;
+  departmentId: string;
+  attachmentLinks: TaskAttachment[];
 }
 
 export interface ActivityLog {

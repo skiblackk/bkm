@@ -1,0 +1,11 @@
+-- 031: a task without a deadline is a real thing.
+--
+-- due_date was NOT NULL with a default that had long since passed, so every
+-- task carried a deadline nobody chose — and any internal task created
+-- without one silently inherited a date in the past, showing as overdue on
+-- the day it was made.
+--
+-- An optional due date is also what the brief implies: start date and due
+-- date are separate fields, and a task that has not been scheduled yet
+-- legitimately has neither.
+alter table public.tasks alter column due_date drop not null;

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createClient, updateClient, createQuotation, createReport, createTask, updateTask, setClientRelationship, setClientLogo, addServiceCharge, recordClientPayment, issueReceipt } from '@/lib/data-access';
+import { createClient, updateClient, createQuotation, createReport, createTask, updateTask, deleteTask, addTaskComment, setClientRelationship, setClientLogo, addServiceCharge, recordClientPayment, issueReceipt } from '@/lib/data-access';
 import { z } from 'zod';
 import { getDemoSession, requirePermission } from '@/lib/auth';
 import { isPermissionError } from '@/lib/permissions';
@@ -16,8 +16,33 @@ const clientFields = {
 };
 
 const actionSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('updateTask'), taskId: z.string(), status: z.enum(['Not Started', 'In Progress', 'Blocked', 'Submitted', 'Under Review', 'Completed']).optional(), assignedTo: z.string().optional() }),
-  z.object({ action: z.literal('createTask'), title: z.string().trim().min(2), description: z.string().optional(), clientId: z.string().optional(), engagementId: z.string().optional(), assignedTo: z.string().optional(), priority: z.enum(['Low', 'Medium', 'High', 'Critical']).optional(), dueDate: z.string().optional() }),
+  z.object({
+    action: z.literal('updateTask'),
+    taskId: z.string(),
+    status: z.enum(['Not Started', 'In Progress', 'Blocked', 'Submitted', 'Under Review', 'Completed']).optional(),
+    assignedTo: z.string().optional(),
+    completionNotes: z.string().max(4000).optional(),
+    priority: z.enum(['Low', 'Medium', 'High', 'Critical']).optional(),
+    dueDate: z.string().optional(),
+    startDate: z.string().optional(),
+    departmentId: z.string().optional(),
+    attachmentLinks: z.array(z.object({ name: z.string().trim().min(1).max(200), url: z.string().url().max(2000) })).max(20).optional(),
+  }),
+  z.object({
+    action: z.literal('createTask'),
+    title: z.string().trim().min(2),
+    description: z.string().optional(),
+    clientId: z.string().optional(),
+    engagementId: z.string().optional(),
+    assignedTo: z.string().optional(),
+    priority: z.enum(['Low', 'Medium', 'High', 'Critical']).optional(),
+    dueDate: z.string().optional(),
+    startDate: z.string().optional(),
+    departmentId: z.string().optional(),
+    attachmentLinks: z.array(z.object({ name: z.string().trim().min(1).max(200), url: z.string().url().max(2000) })).max(20).optional(),
+  }),
+  z.object({ action: z.literal('deleteTask'), taskId: z.string().uuid() }),
+  z.object({ action: z.literal('addTaskComment'), taskId: z.string().uuid(), body: z.string().trim().min(1).max(4000) }),
   z.object({ action: z.literal('createClient'), ...clientFields }),
   z.object({ action: z.literal('updateClient'), clientId: z.string().uuid(), ...clientFields }),
   z.object({
@@ -139,14 +164,58 @@ export async function POST(request: Request) {
 
     // The action-specific permission check. `session` above only proved the
     // caller is signed in; this proves they may perform this action.
-    const actionSession = await requirePermission(CLIENT_PERMISSION.has(input.action) ? 'manage_clients' : input.action === 'createReport' ? 'view_finance' : 'manage_tasks');
+    // Task work is not one permission. Writing a task, assigning it to someone
+    // else and editing your own progress are three different things, and the
+    // brief gives an employee the last one. Collapsing them onto `manage_tasks`
+    // — which only the CEO and the Operations Manager hold — meant an employee
+    // could not move a task they had been given.
+    const TASK_PERMISSION: Record<string, string> = {
+      createTask: 'create_tasks',
+      updateTask: 'edit_own_tasks',
+      deleteTask: 'delete_own_tasks',
+      addTaskComment: 'comment_on_tasks',
+    };
+    const actionSession = await requirePermission(
+      CLIENT_PERMISSION.has(input.action)
+        ? 'manage_clients'
+        : input.action === 'createReport'
+          ? 'view_finance'
+          : (TASK_PERMISSION[input.action] ?? 'manage_tasks') as Parameters<typeof requirePermission>[0],
+    );
     const actor = { id: actionSession.staffId ?? actionSession.account, name: actionSession.name, role: actionSession.role };
 
-    if (input.action === 'createTask') return NextResponse.json({ snapshot: await createTask(input), message: 'Task created in the live workspace.' });
+    if (input.action === 'createTask') return NextResponse.json({ snapshot: await createTask({ ...input, createdBy: actor.id }), message: 'Task created in the live workspace.' });
     if (input.action === 'updateTask') {
-      const snapshot = await updateTask(input.taskId, { status: input.status, assignedTo: input.assignedTo });
+      // A holder of edit_own_tasks may only change their own work; holders of
+      // manage_tasks / edit_team_tasks may change anyone's. Deciding that here
+      // as well as in the policy means the refusal is a sentence, not a 500.
+      const canEditAny = actionSession.isAdmin
+        || actionSession.permissions.includes('manage_tasks')
+        || actionSession.permissions.includes('edit_team_tasks');
+      const snapshot = await updateTask(input.taskId, {
+        actor: { id: actor.id, canEditAny },
+        status: input.status,
+        assignedTo: input.assignedTo,
+        completionNotes: input.completionNotes,
+        priority: input.priority,
+        dueDate: input.dueDate,
+        startDate: input.startDate,
+        departmentId: input.departmentId,
+        attachmentLinks: input.attachmentLinks,
+      });
       if (!snapshot) return NextResponse.json({ error: 'Task not found' }, { status: 404 });
       return NextResponse.json({ snapshot, message: 'Task updated in the live workspace.' });
+    }
+    if (input.action === 'deleteTask') {
+      // The database repeats this check in the DELETE policy; this copy exists
+      // so the person gets a sentence rather than a bare refusal.
+      const canDeleteAny = actionSession.isAdmin || actionSession.permissions.includes('delete_team_tasks');
+      const snapshot = await deleteTask(input.taskId, { id: actor.id, canDeleteAny });
+      return NextResponse.json({ snapshot, message: 'Task deleted.' });
+    }
+    if (input.action === 'addTaskComment') {
+      const snapshot = await addTaskComment(input.taskId, input.body, actor);
+      return NextResponse.json({ snapshot, message: 'Comment added.' });
     }
     if (input.action === 'createClient') {
       const snapshot = await createClient(input, actor);

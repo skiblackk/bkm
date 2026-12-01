@@ -1,11 +1,12 @@
 import { createSupabaseAdminClient } from './supabase/admin';
+import { PermissionError } from './permissions';
 import { computeAccountingSnapshot, validateJournalEntry, type ChartAccount } from './accounting';
 import { enrichSnapshot, getMetrics } from './repository-metrics';
 import { searchWorkspaceForAssistant, formatWorkspaceAssistantAnswer, type AssistantData, type AssistantSearchResult } from './assistant-search';
 
 import { attendanceStatusFor, businessDate, businessTime, durationMinutesBetween, minutesFromClock } from './business-clock';
 import { attendanceSettings as defaultAttendanceSettings } from './attendance-data';
-import type { DemoSnapshot, InternalMessage, Quotation, ReportRecord, TaskPriority, TaskStatus } from './types';
+import type { DemoSnapshot, InternalMessage, Quotation, ReportRecord, TaskAttachment, TaskPriority, TaskStatus } from './types';
 import type { AccountingSnapshot, AttendanceRecord, DocumentExtraction, JournalEntry, JournalStatus } from './extended-types';
 import type { AuditEvent } from './access-control';
 
@@ -244,6 +245,15 @@ function assembleSnapshot(rows: SnapshotRows): DemoSnapshot {
     dueDate: fmtDate(String(task.due_date), String(task.due_date)),
     status: task.status as TaskStatus,
     updatedAt: fmtDate(String(task.updated_at ?? task.created_at), 'Just now'),
+    createdBy: task.created_by ? String(task.created_by) : '',
+    startDate: task.start_date ? String(task.start_date) : '',
+    completionNotes: String(task.completion_notes ?? ''),
+    departmentId: task.department_id ? String(task.department_id) : '',
+    // Older rows carry no links; read them as an empty list rather than
+    // letting a null reach the render.
+    attachmentLinks: Array.isArray(task.attachment_links)
+      ? (task.attachment_links as TaskAttachment[])
+      : [],
   }));
   const documents: DemoSnapshot['documents'] = rows.documents.map((document) => ({
     id: String(document.id),
@@ -615,9 +625,14 @@ export async function approveDocument() {
 
 export async function recordAudit(input: Omit<AuditEvent, 'id' | 'timestamp'>): Promise<AuditEvent> {
   const client = db();
-  const { data, error } = await client.from('audit_events').insert({ actor_id: input.actorId, actor_name: input.actorName, actor_role: input.actorRole, action: input.action, target_type: input.targetType, target_id: input.targetId, detail: input.detail, severity: input.severity }).select('*').single();
+  // actor_id is a uuid column. Background actors (the assistant, the scheduler)
+  // have no profile, so they are recorded by name with a null id rather than
+  // passed through as the string 'system' — which the column rejects, taking
+  // the whole write down with it.
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.actorId ?? '');
+  const { data, error } = await client.from('audit_events').insert({ actor_id: uuid ? input.actorId : null, actor_name: input.actorName, actor_role: input.actorRole, action: input.action, target_type: input.targetType, target_id: input.targetId, detail: input.detail, severity: input.severity }).select('*').single();
   if (error) throw new Error(error.message);
-  return { id: String(data.id), actorId: String(data.actor_id), actorName: String(data.actor_name), actorRole: String(data.actor_role), action: String(data.action), targetType: String(data.target_type), targetId: data.target_id ? String(data.target_id) : undefined, detail: String(data.detail), timestamp: String(data.created_at), severity: data.severity as AuditEvent['severity'] };
+  return { id: String(data.id), actorId: data.actor_id ? String(data.actor_id) : '', actorName: String(data.actor_name), actorRole: String(data.actor_role), action: String(data.action), targetType: String(data.target_type), targetId: data.target_id ? String(data.target_id) : undefined, detail: String(data.detail), timestamp: String(data.created_at), severity: data.severity as AuditEvent['severity'] };
 }
 
 export async function getAuditEvents(filters?: { actorId?: string; action?: string }): Promise<AuditEvent[]> {
@@ -627,7 +642,7 @@ export async function getAuditEvents(filters?: { actorId?: string; action?: stri
   if (filters?.action) query = query.eq('action', filters.action);
   const { data, error } = await query;
   if (error) throw new Error(error.message);
-  return (data ?? []).map((row) => ({ id: String(row.id), actorId: String(row.actor_id), actorName: String(row.actor_name), actorRole: String(row.actor_role), action: String(row.action), targetType: String(row.target_type), targetId: row.target_id ? String(row.target_id) : undefined, detail: String(row.detail), timestamp: String(row.created_at), severity: row.severity as AuditEvent['severity'] }));
+  return (data ?? []).map((row) => ({ id: String(row.id), actorId: row.actor_id ? String(row.actor_id) : '', actorName: String(row.actor_name), actorRole: String(row.actor_role), action: String(row.action), targetType: String(row.target_type), targetId: row.target_id ? String(row.target_id) : undefined, detail: String(row.detail), timestamp: String(row.created_at), severity: row.severity as AuditEvent['severity'] }));
 }
 
 /**
@@ -836,13 +851,41 @@ export async function issueReceipt(paymentId: string, notes: string, actor?: { i
   };
 }
 
-export async function updateTask(taskId: string, patch: { status?: TaskStatus; assignedTo?: string }) {
+export async function updateTask(taskId: string, patch: {
+  status?: TaskStatus;
+  /** Who is asking. Omitted only by trusted internal callers. */
+  actor?: { id: string; canEditAny: boolean };
+  assignedTo?: string;
+  completionNotes?: string;
+  priority?: TaskPriority;
+  dueDate?: string;
+  startDate?: string;
+  departmentId?: string;
+  attachmentLinks?: TaskAttachment[];
+}) {
   const client = db();
-  const { data: task } = await client.from('tasks').select('id, title').eq('id', taskId).maybeSingle();
+  const { data: task } = await client.from('tasks').select('id, title, status, assigned_to, created_by').eq('id', taskId).maybeSingle();
   if (!task) return null;
+
+  // The API already checked the per-action permission, but that answers "may
+  // you edit tasks at all", not "is this task yours". Without this the holder
+  // of edit_own_tasks could move work assigned to somebody else — including
+  // marking it Completed, which is an approval only a manager should give.
+  if (patch.actor && !patch.actor.canEditAny) {
+    const mine = task.assigned_to === patch.actor.id || task.created_by === patch.actor.id;
+    if (!mine) throw new PermissionError('This task is not yours to change.');
+    if (task.status === 'Completed') throw new PermissionError('This task is already completed and closed to edits.');
+  }
+
   const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
   if (patch.status) updates.status = patch.status;
   if (patch.assignedTo) updates.assigned_to = patch.assignedTo === 'unassigned' ? null : patch.assignedTo;
+  if (patch.completionNotes !== undefined) updates.completion_notes = patch.completionNotes.slice(0, 4000);
+  if (patch.priority) updates.priority = patch.priority;
+  if (patch.dueDate) updates.due_date = toIsoDate(patch.dueDate, '2026-10-15');
+  if (patch.startDate) updates.start_date = toIsoDate(patch.startDate, '2026-10-15');
+  if (patch.departmentId !== undefined) updates.department_id = patch.departmentId || null;
+  if (patch.attachmentLinks) updates.attachment_links = patch.attachmentLinks.slice(0, 20);
   const { error } = await client.from('tasks').update(updates).eq('id', taskId);
   if (error) throw new Error(error.message);
   await client.from('activity_logs').insert({ event_type: patch.status === 'Completed' ? 'Task completed' : 'Status changed', description: `${task.title} updated in the workspace`, actor_name: 'Workspace user', record_type: 'Task', record_id: taskId });
@@ -851,26 +894,150 @@ export async function updateTask(taskId: string, patch: { status?: TaskStatus; a
   return getSnapshot();
 }
 
-export async function createTask(input: { title: string; description?: string; clientId?: string; engagementId?: string; assignedTo?: string; priority?: TaskPriority; dueDate?: string }) {
+/**
+ * Delete a task.
+ *
+ * The permission question is answered twice on purpose. The application checks
+ * it so the person gets a sentence they can act on; the DELETE policy checks it
+ * again in the database, because the API runs with the service key and would
+ * otherwise honour whatever this function decided. Deleting a Completed task is
+ * refused outright — completed work is a record, not a draft.
+ */
+export async function deleteTask(taskId: string, actor: { id: string; canDeleteAny: boolean }) {
+  const client = db();
+  const { data: task } = await client.from('tasks').select('id, title, status, created_by, assigned_to').eq('id', taskId).maybeSingle();
+  if (!task) throw new Error('That task no longer exists.');
+  // Unconditional, and before the caller's authority is consulted: completion
+  // is a record of what happened, not a draft to be tidied away.
+  if (task.status === 'Completed') {
+    throw new Error('Completed tasks are kept as a record of the work and cannot be deleted.');
+  }
+  const isOwner = task.created_by === actor.id;
+  const isAssignee = task.assigned_to === actor.id;
+  if (!actor.canDeleteAny && !isOwner && !isAssignee) {
+    throw new Error('You can only delete a task you created or one assigned to you.');
+  }
+  // Once work has begun the task is no longer a draft: withdrawing it is a
+  // manager's decision, not the author's. This applies to the creator too —
+  // otherwise a task that others can see in progress could vanish mid-flight.
+  if (!actor.canDeleteAny && task.status !== 'Not Started') {
+    throw new Error('Work has started on this task. Ask a manager to remove it.');
+  }
+  // Condition the delete on the status as well as the id: if somebody completed
+  // the task between the read above and this line, nothing is deleted.
+  const { data: removed, error } = await client.from('tasks').delete().eq('id', taskId).neq('status', 'Completed').select('id');
+  if (error) throw new Error(error.message);
+  if (!removed || removed.length === 0) throw new Error('That task could not be deleted — it may have just been completed.');
+  await client.from('activity_logs').insert({
+    event_type: 'Status changed',
+    description: `${task.title} was deleted`,
+    actor_name: 'Workspace user',
+    record_type: 'Task',
+    record_id: taskId,
+  });
+  await recordAudit({
+    actorId: actor.id,
+    actorName: 'Workspace user',
+    actorRole: 'Staff',
+    action: 'delete_task',
+    targetType: 'Task',
+    targetId: taskId,
+    detail: `Deleted ${task.title}`,
+    severity: 'change',
+  });
+  await refreshRows();
+  return getSnapshot();
+}
+
+/**
+ * Add a comment to a task.
+ *
+ * The body is stored as written; the author is the signed-in person, never a
+ * value supplied by the caller. Whether they may comment at all is decided by
+ * the `comment_on_tasks` permission before this runs, and by the INSERT policy
+ * on task_comments after it.
+ */
+export async function addTaskComment(taskId: string, body: string, author: { id: string; name: string }) {
+  const client = db();
+  const { data: task } = await client.from('tasks').select('id, title').eq('id', taskId).maybeSingle();
+  if (!task) throw new Error('That task no longer exists.');
+  const trimmed = body.trim();
+  if (!trimmed) throw new Error('A comment cannot be empty.');
+  const { error } = await client.from('task_comments').insert({
+    task_id: taskId,
+    author_id: author.id,
+    body: trimmed.slice(0, 4000),
+  });
+  if (error) throw new Error(error.message);
+  await client.from('activity_logs').insert({
+    event_type: 'Status changed',
+    description: `${author.name} commented on ${task.title}`,
+    actor_name: author.name,
+    record_type: 'Task',
+    record_id: taskId,
+  });
+  await refreshRows();
+  return getSnapshot();
+}
+
+export async function createTask(input: {
+  title: string;
+  description?: string;
+  clientId?: string;
+  engagementId?: string;
+  assignedTo?: string;
+  priority?: TaskPriority;
+  dueDate?: string;
+  startDate?: string;
+  departmentId?: string;
+  attachmentLinks?: TaskAttachment[];
+  /** The signed-in author. Recorded so the task has an owner and an audit line. */
+  createdBy?: string;
+}) {
   const snapshot = await getSnapshot();
-  const client = input.clientId ? snapshot.clients.find((item) => item.id === input.clientId) : snapshot.clients[0];
-  const engagement = input.engagementId ? snapshot.engagements.find((item) => item.id === input.engagementId) : snapshot.engagements.find((item) => item.clientId === client?.id && item.status !== 'Completed');
-  if (!client || !engagement) throw new Error('Choose a client and engagement before creating a task.');
   const title = input.title.trim();
   if (!title) throw new Error('A task title is required.');
+
+  // An internal task has no client engagement. Previously that was an error,
+  // which meant the brief's plain "assign this employee a task" was
+  // impossible without inventing a client for it.
+  let engagementId: string | null = null;
+  if (input.engagementId) {
+    const named = snapshot.engagements.find((item) => item.id === input.engagementId);
+    if (!named) throw new Error('That engagement no longer exists.');
+    engagementId = named.id;
+  } else if (input.clientId) {
+    const client = snapshot.clients.find((item) => item.id === input.clientId);
+    if (!client) throw new Error('That client no longer exists.');
+    const open = snapshot.engagements.find((item) => item.clientId === client.id && item.status !== 'Completed');
+    if (!open) throw new Error(`${client.name} has no open engagement. Choose another client or create an internal task.`);
+    engagementId = open.id;
+  }
+
   const supabase = db();
-  const { data: created, error } = await supabase.from('tasks').insert({
-    engagement_id: engagement.id,
+  // due_date is NOT NULL with a database default. A key present with an
+  // undefined value is serialised as null, which defeats the default and
+  // fails the constraint — so the key is omitted entirely when the caller did
+  // not choose a date. (The previous code passed a hard-coded fallback, which
+  // stamped every task with a deadline nobody had set.)
+  const row: Record<string, unknown> = {
+    engagement_id: engagementId,
     title,
-    description: input.description?.trim() || 'Created from an instruction to the BKM work assistant.',
+    description: input.description?.trim() || '',
     assigned_to: input.assignedTo && input.assignedTo !== 'unassigned' ? input.assignedTo : null,
     priority: input.priority || 'Medium',
-    due_date: toIsoDate(input.dueDate, '2026-10-15'),
+    start_date: input.startDate ? toIsoDate(input.startDate, '2026-10-15') : null,
+    department_id: input.departmentId || null,
+    attachment_links: input.attachmentLinks ?? [],
+    created_by: input.createdBy && input.createdBy !== 'assistant' ? input.createdBy : null,
     status: 'Not Started',
-  }).select('id').single();
+  };
+  if (input.dueDate) row.due_date = toIsoDate(input.dueDate, '2026-10-15');
+  const { data: created, error } = await supabase.from('tasks').insert(row).select('id').single();
   if (error) throw new Error(error.message);
-  await supabase.from('activity_logs').insert({ event_type: 'Task assigned', description: `${title} was created by the BKM work assistant`, actor_name: 'BKM Work Assistant', record_type: 'Task', record_id: String(created.id) });
-  await recordAudit({ actorId: 'assistant', actorName: 'BKM Work Assistant', actorRole: 'Assistant', action: 'create_task', targetType: 'Task', targetId: String(created.id), detail: `Created ${title} for ${client.name}`, severity: 'change' });
+  const where = input.clientId ? snapshot.clients.find((item) => item.id === input.clientId)?.name ?? 'an internal task' : 'an internal task';
+  await supabase.from('activity_logs').insert({ event_type: 'Task assigned', description: `${title} was created`, actor_name: 'BKM Work Assistant', record_type: 'Task', record_id: String(created.id) });
+  await recordAudit({ actorId: 'assistant', actorName: 'BKM Work Assistant', actorRole: 'Assistant', action: 'create_task', targetType: 'Task', targetId: String(created.id), detail: `Created ${title} for ${where}`, severity: 'change' });
   await refreshRows();
   return getSnapshot();
 }
