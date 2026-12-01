@@ -10,21 +10,29 @@ export const maxDuration = 60;
 /**
  * The notification heartbeat.
  *
- * pg_cron calls this every minute with the shared secret, so delivery does not
- * depend on anybody having BKM open — which is the whole point, because the
- * people who need telling are usually the people who are not looking.
+ * pg_cron calls this every minute, so delivery does not depend on anybody
+ * having BKM open — which is the whole point, because the people who need
+ * telling are usually the people who are not looking.
  *
  *   POST /api/notifications/dispatch            deliver queue + 16:00 reminder
- *   POST /api/notifications/dispatch {test:true} prove the channel end to end
+ *
+ * The scheduler's credential is read from the database, where it was generated,
+ * rather than from a deployment variable. The two can drift — and a drift here
+ * means every notification silently stops leaving the building, which is
+ * exactly the failure this whole release exists to remove.
  */
-function jobAuthorised(request: Request) {
-  // Two secrets are accepted: the scheduler's own, and the monitor secret the
-  // deployment already has. Either is sufficient; neither is ever sent to a
-  // browser.
+async function jobAuthorised(request: Request) {
   const provided = request.headers.get('x-bkm-job')
     ?? request.headers.get('authorization')?.replace(/^Bearer\s+/i, '')
     ?? null;
   if (!provided) return false;
+
+  const admin = createSupabaseAdminClient();
+  if (admin) {
+    const { data } = await admin.rpc('bkm_job_secret');
+    if (typeof data === 'string' && data.length > 20 && data === provided) return true;
+  }
+
   return [process.env.BKM_JOB_SECRET, process.env.BKM_MONITOR_CRON_SECRET]
     .filter(Boolean)
     .some((expected) => expected === provided);
@@ -33,7 +41,7 @@ function jobAuthorised(request: Request) {
 export async function POST(request: Request) {
   const body = await request.json().catch(() => ({} as Record<string, unknown>));
 
-  if (!jobAuthorised(request)) {
+  if (!(await jobAuthorised(request))) {
     const session = await getDemoSession();
     if (!session) return NextResponse.json({ error: 'Sign in is required.' }, { status: 401 });
     if (!session.isAdmin && !hasPermission(session, 'manage_attendance')) {
