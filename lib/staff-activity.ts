@@ -42,6 +42,10 @@ export type StaffSessionRow = {
   signOutNote: string | null;
   day: string;
   online: boolean;
+  /** Set when the browser has been idle for the policy window. */
+  idleSince: string | null;
+  /** True when the session has gone past the idle window without a lock being recorded. */
+  requiresUnlock: boolean;
 };
 
 export type ActivityRow = {
@@ -64,6 +68,9 @@ function db() {
   return admin;
 }
 
+/** Two minutes of stillness locks the screen; the working day stays open. */
+export const IDLE_LOCK_MS = 2 * 60 * 1000;
+
 function mapSession(row: Record<string, unknown> | null): StaffSessionRow | null {
   // The RPC returns an empty composite when no row was updated; that is "no
   // open session", not a session with empty fields.
@@ -82,6 +89,12 @@ function mapSession(row: Record<string, unknown> | null): StaffSessionRow | null
     signOutNote: row.sign_out_note ? String(row.sign_out_note) : null,
     day: String(row.day ?? ''),
     online: !signedOut && Date.parse(lastSeen) > Date.now() - ONLINE_WINDOW_MS,
+    idleSince: row.idle_since ? String(row.idle_since) : null,
+    // A session with no sign of life for longer than the policy is locked even
+    // if the browser never told us: the laptop may have been closed, the tab
+    // killed, or the cookie copied. The server decides, not the page.
+    requiresUnlock: !signedOut
+      && (Boolean(row.idle_since) || Date.parse(lastSeen) < Date.now() - IDLE_LOCK_MS),
   };
 }
 
@@ -252,6 +265,45 @@ export async function currentStaffSession(session: DemoSession) {
     .is('signed_out_at', null)
     .maybeSingle();
   return mapSession((data ?? null) as Record<string, unknown> | null);
+}
+
+/**
+ * Record that a session went idle.
+ *
+ * The write is what makes the lock survive the one gesture that would
+ * otherwise defeat it: reloading the page.
+ */
+export async function markSessionLocked(session: DemoSession): Promise<string | null> {
+  const userId = session.staffId ?? session.account;
+  if (!UUID.test(userId)) return null;
+  const admin = db();
+  const now = new Date().toISOString();
+  const { data } = await admin
+    .from('staff_sessions')
+    .update({ idle_since: now })
+    .eq('user_id', userId)
+    .is('signed_out_at', null)
+    .select('id, idle_since')
+    .maybeSingle();
+  return data?.idle_since ? String(data.idle_since) : null;
+}
+
+/**
+ * Clear the lock once the person has proved who they are again.
+ *
+ * Only called after a successful password verification, so the presence
+ * heartbeat resumes and the session is usable.
+ */
+export async function unlockStaffSession(session: DemoSession): Promise<boolean> {
+  const userId = session.staffId ?? session.account;
+  if (!UUID.test(userId)) return false;
+  const admin = db();
+  const { error } = await admin
+    .from('staff_sessions')
+    .update({ idle_since: null, last_seen_at: new Date().toISOString() })
+    .eq('user_id', userId)
+    .is('signed_out_at', null);
+  return !error;
 }
 
 export async function closeStaffSession(input: {

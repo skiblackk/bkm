@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getDemoSession, hasPermission } from '@/lib/auth';
 import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
 import {
-  openWorkingDay, pingStaffSession, closeStaffSession, closeWorkingDay, currentStaffSession, currentDay,
+  openWorkingDay, pingStaffSession, closeStaffSession, closeWorkingDay, currentStaffSession, currentDay, markSessionLocked,
   listStaffSessions, readActivity, listWhatsAppRecipients, normaliseWhatsAppNumber,
   whatsappChatLink,
 } from '@/lib/staff-activity';
@@ -46,11 +46,13 @@ export async function GET(request: Request) {
     ? await listWhatsAppRecipients().catch(() => [])
     : [];
 
+  const current = await currentStaffSession(session).catch(() => null);
+
   return NextResponse.json({
     activity,
     scope: scope === 'team' && canSeeTeam ? 'team' : 'self',
     canSeeTeam,
-    staffSession,
+    staffSession: current,
     today: await currentDay(session).catch(() => null),
     sessions,
     recipients,
@@ -77,7 +79,15 @@ export async function POST(request: Request) {
 
     if (action === 'ping') {
       const pinged = await pingStaffSession(session);
-      return NextResponse.json({ staffSession: pinged });
+      return NextResponse.json({ staffSession: pinged, locked: false });
+    }
+
+    if (action === 'lock') {
+      // The idle lock is not a decoration in the browser: the server records
+      // that this session went idle, so a page refresh, a second tab or a
+      // replayed cookie cannot walk past it.
+      const marked = await markSessionLocked(session);
+      return NextResponse.json({ ok: true, locked: true, lockedAt: marked });
     }
 
     if (action === 'close') {

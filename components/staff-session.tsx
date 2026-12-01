@@ -23,6 +23,8 @@ type SessionRecord = {
   signOutKind: string | null;
   signOutNote: string | null;
   online: boolean;
+  idleSince?: string | null;
+  requiresUnlock?: boolean;
 };
 
 type DayRecord = {
@@ -79,7 +81,12 @@ export function useStaffSession(active: boolean) {
   const [record, setRecord] = useState<SessionRecord | null>(null);
   const [today, setToday] = useState<DayRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The server's own verdict. A locked session stays locked across a refresh,
+  // a second tab or a restarted browser, because this is read back from the
+  // database rather than remembered in the page.
+  const [serverLocked, setServerLocked] = useState(false);
   const heartbeat = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [paused, setPaused] = useState(false);
 
   const open = useCallback(async () => {
     setState('loading');
@@ -105,7 +112,34 @@ export function useStaffSession(active: boolean) {
     const next = await fetchDay().catch(() => ({ session: null, today: null }));
     if (next.today) setToday(next.today);
     if (next.session) setRecord(next.session);
+    if (next.session) setServerLocked(Boolean(next.session.requiresUnlock));
     return next;
+  }, []);
+
+  /** Tell the server the session is idle, then let the caller cover the screen. */
+  const lock = useCallback(async () => {
+    setPaused(true);
+    setServerLocked(true);
+    await call('lock').catch(() => undefined);
+  }, []);
+
+  /**
+   * Clear the lock. The server verifies the password itself; a success here
+   * means the database cleared `idle_since`, so the state cannot drift back to
+   * locked on the next poll.
+   */
+  const unlock = useCallback(async (password: string) => {
+    const response = await fetch('/api/auth/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(String(body?.error ?? 'That password was not accepted.'));
+    setServerLocked(false);
+    setPaused(false);
+    // Resume the heartbeat immediately so the session is not seen as idle again.
+    void call('ping').catch(() => undefined);
   }, []);
 
   const checkOut = useCallback(async (note: string) => {
@@ -125,6 +159,9 @@ export function useStaffSession(active: boolean) {
     void (async () => {
       const existing = await refresh();
       if (cancelled) return;
+      // Idle for longer than the policy (or explicitly locked): the screen is
+      // covered before anything else is rendered.
+      setServerLocked(Boolean(existing.session?.requiresUnlock));
       // The gate is about the calendar day, not about the presence row. A
       // person who checked in this morning, checked out and signed back in has
       // already opened today: let them straight in. Only someone with no
@@ -149,13 +186,16 @@ export function useStaffSession(active: boolean) {
     // The presence ping belongs to the open session. Someone who is checked in
     // and working from a second tab after closing the first is still present,
     // so the day record is enough to keep the heartbeat honest.
-    if (!active || state !== 'ready' || !record) return;
+    if (!active || state !== 'ready' || !record || paused) return;
+    // A locked screen is not presence. Pinging through the lock would keep
+    // last_seen_at fresh and the server would conclude the person is at their
+    // desk — which is exactly the state the lock exists to say is not true.
     const tick = () => { void call('ping').catch(() => undefined); };
     heartbeat.current = setInterval(tick, 60_000);
     return () => { if (heartbeat.current) clearInterval(heartbeat.current); };
-  }, [active, state]);
+  }, [active, state, paused, record]);
 
-  return { state, record, today, error, open, refresh, checkOut, setState };
+  return { state, record, today, error, open, refresh, checkOut, setState, serverLocked, lock, unlock, pause: setPaused };
 }
 
 /** The arrival screen — every role, administrators included. */

@@ -16,9 +16,10 @@ import { Loader2, LockKeyhole, LogOut } from 'lucide-react';
  * removes. Re-authentication uses the sign-in endpoint, so the same password
  * rules, throttling and approval gate apply.
  */
-export function IdleLock({ session, onLocked, onSignOut }: {
+export function IdleLock({ session, onUnlock, onSignOut }: {
   session: { name: string; email?: string; account: string };
-  onLocked: () => void;
+  /** Resolves when the server has verified the password and cleared the lock. */
+  onUnlock: (password: string) => Promise<void>;
   onSignOut: () => void;
 }) {
   const [password, setPassword] = useState('');
@@ -29,29 +30,18 @@ export function IdleLock({ session, onLocked, onSignOut }: {
   useEffect(() => { const timer = window.setTimeout(() => inputRef.current?.focus(), 50); return () => window.clearTimeout(timer); }, []);
 
   const unlock = useCallback(async () => {
-    if (!session.email) { setError('This account has no email on file, so it cannot be re-verified here. Sign out and sign in again.'); return; }
+    if (!password) return;
     setBusy(true); setError('');
     try {
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: session.email, password }),
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        setError(payload.error ?? 'That password was not accepted.');
-        return;
-      }
-      if (payload.session?.account !== session.account) {
-        setError('Those credentials belong to a different account.');
-        return;
-      }
+      await onUnlock(password);
       setPassword('');
-      onLocked();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'That password was not accepted.');
+      setPassword('');
     } finally {
       setBusy(false);
     }
-  }, [onLocked, password, session.account, session.email]);
+  }, [onUnlock, password]);
 
   return (
     <div className="fixed inset-0 z-[95] flex items-center justify-center bg-navy/85 px-4 py-8 backdrop-blur-md" role="dialog" aria-modal="true" aria-labelledby="lock-title">
@@ -60,7 +50,7 @@ export function IdleLock({ session, onLocked, onSignOut }: {
         <div className="eyebrow mt-4">Session locked</div>
         <h2 id="lock-title" className="mt-1.5 text-lg font-semibold tracking-[-0.03em] text-navy">Welcome back, {session.name.split(' ')[0]}</h2>
         <p className="mt-2 text-xs leading-5 text-slate-500">
-          BKM locked itself after two minutes of inactivity. Enter your password to continue — your check-in and today&apos;s work are untouched.
+          BKM locked itself after two minutes of inactivity. Enter your password to continue — your check-in and today&apos;s work are untouched. The lock is held on the server too, so closing the tab does not get round it.
         </p>
         <form
           className="mt-5 space-y-2 text-left"
@@ -97,33 +87,40 @@ const IDLE_MS = 2 * 60 * 1000;
  * timer; activity after it does nothing, so the lock cannot be dismissed by
  * wiggling a mouse.
  */
-export function useIdleLock(enabled: boolean) {
+export function useIdleLock(enabled: boolean, options: { onIdle?: () => void; serverLocked?: boolean } = {}) {
+  const { onIdle, serverLocked = false } = options;
   const [locked, setLocked] = useState(false);
   const timer = useRef<number | null>(null);
-  const lockedRef = useRef(false);
+  const idleRef = useRef(onIdle);
+  useEffect(() => { idleRef.current = onIdle; }, [onIdle]);
 
-  useEffect(() => { lockedRef.current = locked; }, [locked]);
+  // The server's verdict wins over anything this page remembers.
+  const isLocked = locked || serverLocked;
 
   const reset = useCallback(() => {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
-      if (!lockedRef.current) setLocked(true);
+      setLocked(true);
+      // Tell the server too, so a refresh cannot walk past the lock.
+      idleRef.current?.();
     }, IDLE_MS);
   }, []);
 
   useEffect(() => {
-    if (!enabled || locked) return;
+    if (!enabled || isLocked) return;
     reset();
     const onActivity = () => reset();
     for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { passive: true });
-    const onVisibility = () => { if (document.visibilityState === 'visible') reset(); };
+    // Coming back to a tab that has been in the background is not proof of
+    // presence: a laptop opened the next morning must still be locked.
+    const onVisibility = () => { reset(); };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       if (timer.current) window.clearTimeout(timer.current);
       for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [enabled, locked, reset]);
+  }, [enabled, isLocked, reset]);
 
-  return { locked, unlock: () => { setLocked(false); reset(); } };
+  return { locked: isLocked, unlock: () => { setLocked(false); reset(); } };
 }
