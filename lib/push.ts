@@ -10,8 +10,9 @@
  * deployment variable, so a redeploy cannot quietly break every subscribed
  * laptop, and the private half is never readable from a signed-in session.
  */
-import webpush from 'web-push';
+import crypto from 'node:crypto';
 import { createSupabaseAdminClient } from './supabase/admin';
+import { encryptPushPayload, generateVapidKeys, vapidAuthorization } from './web-push-crypto';
 
 export type PushResult = { sent: number; removed: number; failed: number; reason: string | null };
 
@@ -83,8 +84,6 @@ export async function sendPushToProfile(profileId: string, payload: PushPayload)
 
   if (!subscriptions?.length) return { sent: 0, removed: 0, failed: 0, reason: 'no subscribed device' };
 
-  webpush.setVapidDetails(keys.subject, keys.publicKey, keys.privateKey);
-
   const body = JSON.stringify({
     title: payload.title,
     body: payload.body,
@@ -100,11 +99,24 @@ export async function sendPushToProfile(profileId: string, payload: PushPayload)
 
   await Promise.all(subscriptions.map(async (row) => {
     try {
-      await webpush.sendNotification(
-        { endpoint: String(row.endpoint), keys: { p256dh: String(row.p256dh), auth: String(row.auth) } },
-        body,
-        { TTL: 24 * 60 * 60, urgency: payload.category === 'leave' || payload.category === 'access' ? 'high' : 'normal' },
-      );
+      const subscription = { endpoint: String(row.endpoint), keys: { p256dh: String(row.p256dh), auth: String(row.auth) } };
+      const response = await fetch(subscription.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Encoding': 'aes128gcm',
+          TTL: String(24 * 60 * 60),
+          Urgency: payload.category === 'leave' || payload.category === 'access' ? 'high' : 'normal',
+          Authorization: vapidAuthorization(subscription.endpoint, keys),
+        },
+        body: new Uint8Array(encryptPushPayload(Buffer.from(body, 'utf8'), subscription)),
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        const failure = new Error(`push service ${response.status}${detail ? `: ${detail.slice(0, 160)}` : ''}`) as Error & { statusCode?: number };
+        failure.statusCode = response.status;
+        throw failure;
+      }
       sent += 1;
       await admin.from('push_subscriptions')
         .update({ last_used_at: new Date().toISOString(), failed_at: null, failure_reason: null })

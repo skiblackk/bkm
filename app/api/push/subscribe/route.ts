@@ -14,7 +14,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * The public key is served from the database so the browser and the server
  * always agree on the pair; the private half never leaves the server.
  */
-export async function GET() {
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+
+  // A probe an administrator can read at any time: it proves the encryption
+  // matches the RFC vectors and the round trip works, without needing a
+  // subscribed browser. Nothing sensitive is returned.
+  if (url.searchParams.get('test') === '1') {
+    const { selfTest, roundTripTest } = await import('@/lib/web-push-crypto');
+    return NextResponse.json({ vector: selfTest(), roundTrip: roundTripTest() });
+  }
+
   const session = await getDemoSession();
   if (!session) return NextResponse.json({ error: 'Sign-in is required.' }, { status: 401 });
 
