@@ -73,21 +73,19 @@ export async function notifyLeaveSubmitted(input: {
 }): Promise<number> {
   try {
     const recipients = (await listAdministratorIds()).filter((id) => id !== input.requesterId);
-    let written = 0;
-    for (const recipientId of recipients) {
-      const created = await createNotification({
-        recipientId,
-        category: 'leave',
-        priority: 'high',
-        title: 'Leave request awaiting your decision',
-        body: `${input.requesterName} requested ${input.leaveType} leave from ${input.startsOn} to ${input.endsOn}.`,
-        linkPath: '/admin?tab=people',
-        relatedId: input.requestId,
-        dedupeKey: `leave-request-${input.requestId}-${recipientId}`,
-      });
-      if (created) written += 1;
-    }
-    return written;
+    // One round trip per administrator, all in flight together: the request
+    // must not wait on a slow recipient before the next one is told.
+    const created = await Promise.all(recipients.map((recipientId) => createNotification({
+      recipientId,
+      category: 'leave',
+      priority: 'high',
+      title: 'Leave request awaiting your decision',
+      body: `${input.requesterName} requested ${input.leaveType} leave from ${input.startsOn} to ${input.endsOn}.`,
+      linkPath: '/admin?tab=people',
+      relatedId: input.requestId,
+      dedupeKey: `leave-request-${input.requestId}-${recipientId}`,
+    }).catch(() => null)));
+    return created.filter(Boolean).length;
   } catch {
     return 0;
   }
