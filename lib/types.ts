@@ -119,6 +119,16 @@ export interface TaskAttachment {
   url: string;
 }
 
+/** A file stored in the private task-files bucket. */
+export interface TaskAttachmentFile {
+  name: string;
+  path: string;
+  size: number;
+  type: string;
+  uploadedBy: string;
+  uploadedAt: string;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -135,7 +145,10 @@ export interface Task {
   startDate: string;
   completionNotes: string;
   departmentId: string;
+  /** External links pasted onto the task. */
   attachmentLinks: TaskAttachment[];
+  /** Files uploaded to the private bucket. */
+  attachments: TaskAttachmentFile[];
 }
 
 export interface ActivityLog {

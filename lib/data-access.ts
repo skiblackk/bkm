@@ -172,6 +172,7 @@ export async function updateTask(taskId: string, patch: {
   startDate?: string;
   departmentId?: string;
   attachmentLinks?: TaskAttachment[];
+  attachments?: Record<string, unknown>[];
 }) {
   assertRepositoryReady();
   return production.updateTask(taskId, patch);

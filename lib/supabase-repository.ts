@@ -6,7 +6,7 @@ import { searchWorkspaceForAssistant, formatWorkspaceAssistantAnswer, type Assis
 
 import { attendanceStatusFor, businessDate, businessTime, durationMinutesBetween, minutesFromClock } from './business-clock';
 import { attendanceSettings as defaultAttendanceSettings } from './attendance-data';
-import type { DemoSnapshot, InternalMessage, Quotation, ReportRecord, TaskAttachment, TaskPriority, TaskStatus } from './types';
+import type { DemoSnapshot, InternalMessage, Quotation, ReportRecord, TaskAttachment, TaskAttachmentFile, TaskPriority, TaskStatus } from './types';
 import type { AccountingSnapshot, AttendanceRecord, DocumentExtraction, JournalEntry, JournalStatus } from './extended-types';
 import type { AuditEvent } from './access-control';
 
@@ -253,6 +253,9 @@ function assembleSnapshot(rows: SnapshotRows): DemoSnapshot {
     // letting a null reach the render.
     attachmentLinks: Array.isArray(task.attachment_links)
       ? (task.attachment_links as TaskAttachment[])
+      : [],
+    attachments: Array.isArray(task.attachments)
+      ? (task.attachments as TaskAttachmentFile[])
       : [],
   }));
   const documents: DemoSnapshot['documents'] = rows.documents.map((document) => ({
@@ -862,6 +865,7 @@ export async function updateTask(taskId: string, patch: {
   startDate?: string;
   departmentId?: string;
   attachmentLinks?: TaskAttachment[];
+  attachments?: Record<string, unknown>[];
 }) {
   const client = db();
   const { data: task } = await client.from('tasks').select('id, title, status, assigned_to, created_by').eq('id', taskId).maybeSingle();
@@ -875,6 +879,13 @@ export async function updateTask(taskId: string, patch: {
     const mine = task.assigned_to === patch.actor.id || task.created_by === patch.actor.id;
     if (!mine) throw new PermissionError('This task is not yours to change.');
     if (task.status === 'Completed') throw new PermissionError('This task is already completed and closed to edits.');
+    // Once work is handed out, the deadline and the priority belong to whoever
+    // is accountable for it. An assignee can report progress and say what they
+    // did; they cannot quietly move their own deadline or downgrade an urgent
+    // task to low.
+    if ((patch.priority || patch.dueDate) && task.created_by !== patch.actor.id) {
+      throw new PermissionError('Priority and due date are set by the person who assigned the task.');
+    }
   }
 
   const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
@@ -886,6 +897,7 @@ export async function updateTask(taskId: string, patch: {
   if (patch.startDate) updates.start_date = toIsoDate(patch.startDate, '2026-10-15');
   if (patch.departmentId !== undefined) updates.department_id = patch.departmentId || null;
   if (patch.attachmentLinks) updates.attachment_links = patch.attachmentLinks.slice(0, 20);
+  if (patch.attachments) updates.attachments = patch.attachments.slice(-20);
   const { error } = await client.from('tasks').update(updates).eq('id', taskId);
   if (error) throw new Error(error.message);
   await client.from('activity_logs').insert({ event_type: patch.status === 'Completed' ? 'Task completed' : 'Status changed', description: `${task.title} updated in the workspace`, actor_name: 'Workspace user', record_type: 'Task', record_id: taskId });
