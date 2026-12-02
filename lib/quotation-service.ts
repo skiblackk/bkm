@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { createSupabaseAdminClient } from './supabase/admin';
 import { renderQuotationPdf, quotationMessage, type QuotationDocumentInput, type QuotationLine } from './quotation-pdf';
+import type { InvoiceDocumentInput } from './invoice-pdf';
 
 export const QUOTATION_STATUSES = ['Draft', 'Sent', 'Viewed', 'Accepted', 'Rejected', 'Expired'] as const;
 export type QuotationStatus = (typeof QUOTATION_STATUSES)[number];
@@ -176,6 +177,28 @@ export type QuotationRecord = {
   shares: { channel: string; recipient: string | null; subject: string | null; at: string; atLabel: string; actor: string | null }[];
   invoice: { id: string; number: string; status: string; total: number; issueDate: string | null } | null;
   createdAt: string | null;
+};
+
+/** An invoice and its copied line items, shaped for the PDF renderer. */
+export type InvoiceRecord = {
+  id: string;
+  number: string;
+  status: string;
+  quotationId: string;
+  currency: string;
+  issueDate: string;
+  dueDate: string;
+  subtotal: number;
+  discountTotal: number;
+  taxLabel: string;
+  taxRate: number;
+  taxTotal: number;
+  total: number;
+  amountPaid: number;
+  balance: number;
+  paymentTerms: string;
+  notes: string;
+  lines: PricedLine[];
 };
 
 function siteOrigin(request?: Request) {
@@ -1006,3 +1029,101 @@ export async function getPublicQuotation(token: string, options: { markViewed?: 
 export { money, day as formatDay, stamp as formatStamp };
 export { renderQuotationPdf, quotationMessage } from './quotation-pdf';
 export type { QuotationDocumentInput } from './quotation-pdf';
+
+// ---------------------------------------------------------------------------
+// Invoices
+// ---------------------------------------------------------------------------
+
+/**
+ * The invoice that a quotation produced, if any. Read through the service key
+ * because `invoices` is denied to authenticated sessions by policy — see the
+ * note on invoice RLS in the audit; the permission check for this read lives in
+ * the route, not in the database.
+ */
+export async function getInvoiceForQuotation(quotationId: string): Promise<InvoiceRecord | null> {
+  const db = admin();
+  const { data } = await db.from('invoices')
+    .select('*, invoice_items(*)')
+    .eq('quotation_id', quotationId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!data) return null;
+  return invoiceRecord(data as Record<string, unknown>);
+}
+
+function invoiceRecord(row: Record<string, unknown>): InvoiceRecord {
+  const items = ((row.invoice_items ?? []) as Record<string, unknown>[])
+    .slice()
+    .sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
+  return {
+    id: String(row.id),
+    number: String(row.invoice_number ?? '—'),
+    status: String(row.status ?? 'Issued'),
+    quotationId: String(row.quotation_id ?? ''),
+    currency: String(row.currency ?? 'KES'),
+    issueDate: day(row.issue_date as string | null),
+    dueDate: day(row.due_date as string | null),
+    subtotal: Number(row.subtotal ?? 0),
+    discountTotal: Number(row.discount_total ?? 0),
+    taxLabel: String(row.tax_label ?? 'VAT'),
+    taxRate: Number(row.tax_rate ?? 0),
+    taxTotal: Number(row.tax_total ?? 0),
+    total: Number(row.total ?? 0),
+    amountPaid: Number(row.amount_paid ?? 0),
+    balance: Number(row.balance ?? row.total ?? 0),
+    paymentTerms: String(row.payment_terms ?? ''),
+    notes: String(row.notes ?? ''),
+    lines: items.map((item) => ({
+      description: String(item.description ?? ''),
+      quantity: Number(item.quantity ?? 0),
+      unitPrice: Number(item.unit_price ?? 0),
+      discountPct: Number(item.discount_pct ?? 0),
+      taxRate: Number(item.tax_rate ?? 0),
+      lineSubtotal: Number(item.line_subtotal ?? 0),
+      lineDiscount: Number(item.line_discount ?? 0),
+      lineTax: Number(item.line_tax ?? 0),
+      lineTotal: Number(item.line_total ?? 0),
+    })),
+  };
+}
+
+/** The renderer input for an invoice, mirroring documentInput for quotations. */
+export function invoiceDocumentInput(invoice: InvoiceRecord, quotation: QuotationRecord | null, preparedBy: string): InvoiceDocumentInput {
+  return {
+    issuer: ISSUER,
+    invoice: {
+      number: invoice.number,
+      status: invoice.status,
+      issueDate: invoice.issueDate,
+      dueDate: invoice.dueDate,
+      currency: invoice.currency,
+      // Service and description are inherited from the quotation that was
+      // accepted; the invoice table has no copy of its own.
+      service: quotation?.service ?? '',
+      description: quotation?.description ?? '',
+      subtotal: invoice.subtotal,
+      discountTotal: invoice.discountTotal,
+      taxLabel: invoice.taxLabel,
+      taxRate: invoice.taxRate,
+      taxTotal: invoice.taxTotal,
+      total: invoice.total,
+      amountPaid: invoice.amountPaid,
+      balance: invoice.balance,
+      paymentTerms: invoice.paymentTerms,
+      notes: invoice.notes,
+      quotationNumber: quotation?.number ?? '',
+      preparedBy,
+    },
+    client: {
+      company: quotation?.clientName ?? 'Client',
+      contactName: quotation?.contactName ?? '',
+      contactEmail: quotation?.contactEmail ?? '',
+      contactPhone: quotation?.contactPhone ?? '',
+    },
+    // Bank details are not yet held anywhere in the system, so this stays null
+    // and the section is omitted rather than printed with blanks.
+    remittance: null,
+    lines: invoice.lines,
+  };
+}

@@ -249,6 +249,35 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
     }
   };
 
+  const downloadInvoice = async (quotation: QuotationView, inline = false) => {
+    const number = quotation.invoice?.number ?? quotation.number;
+    setBusy('invoice');
+    try {
+      const response = await fetch(`/api/invoices/pdf?quotationId=${quotation.id}${inline ? '&mode=inline' : ''}`, { cache: 'no-store' });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        setNotice({ tone: 'error', text: payload.error ?? 'The invoice PDF could not be produced.' });
+        return;
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      if (inline) {
+        window.open(url, '_blank', 'noopener');
+      } else {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `${number}.pdf`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 20000);
+      setNotice({ tone: 'ok', text: `${number} PDF ${inline ? 'opened' : 'downloaded'}.` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const startWhatsapp = async () => {
     if (!selected) return;
     const payload = await act({ action: 'whatsapp', id: selected.id, phone: waPhone, message: waMessage });
@@ -513,6 +542,16 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
                   <span className="flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-bold text-emerald-800">
                     <ReceiptText size={13} /> {selected.invoice.number} · {selected.invoice.status}
                   </span>
+                ) : null}
+                {selected.invoice ? (
+                  <>
+                    <button onClick={() => void downloadInvoice(selected)} disabled={busy !== null} className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-700 hover:border-emerald-300 hover:text-emerald-800 disabled:opacity-60">
+                      {busy === 'invoice' ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />} Invoice PDF
+                    </button>
+                    <button onClick={() => void downloadInvoice(selected, true)} disabled={busy !== null} className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-700 hover:border-emerald-300 hover:text-emerald-800 disabled:opacity-60">
+                      <Eye size={13} /> View invoice
+                    </button>
+                  </>
                 ) : null}
               </div>
 
