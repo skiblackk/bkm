@@ -247,9 +247,9 @@ function tableHead(doc: Ctx, y: number) {
 function summaryLine(input: InvoiceDocumentInput): InvoiceLine[] {
   const inv = input.invoice;
   return [{
-    description: inv.quotationNumber
-      ? `Amount due per accepted quotation ${inv.quotationNumber}`
-      : 'Amount due per accepted quotation',
+    // Kept short: the quotation number already sits in the strip above as
+    // "Ref", and a longer string wraps into the row rule below it.
+    description: 'Amount due per accepted quotation',
     quantity: 1,
     unitPrice: inv.subtotal,
     discountPct: 0,
@@ -304,7 +304,9 @@ function totals(doc: Ctx, input: InvoiceDocumentInput, y: number) {
   y += 6;
   row('Subtotal', money(inv.currency, inv.subtotal));
   if (inv.discountTotal > 0) row('Discount', `(${money(inv.currency, inv.discountTotal)})`);
-  row(`${inv.taxLabel}${inv.taxRate ? ` (${inv.taxRate}%)` : ''}`, money(inv.currency, inv.taxTotal));
+  // An untaxed invoice prints no tax line at all; "VAT KES 0.00" is noise on
+  // a client document and reads like an error.
+  if (inv.taxTotal > 0) row(`${inv.taxLabel}${inv.taxRate ? ` (${inv.taxRate}%)` : ''}`, money(inv.currency, inv.taxTotal));
   row('Invoice total', money(inv.currency, inv.total), { bold: true, colour: NAVY, ink: NAVY });
 
   if (inv.amountPaid > 0) {
