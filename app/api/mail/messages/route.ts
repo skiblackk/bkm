@@ -1,0 +1,154 @@
+import { NextResponse } from 'next/server';
+import { requirePermission } from '@/lib/auth';
+import { isPermissionError } from '@/lib/permissions';
+import { getConnection, recordMailActivity } from '@/lib/mail/connections';
+import { getAccessToken } from '@/lib/mail/tokens';
+import { listMessages, MailProviderError, type MailFolder } from '@/lib/mail/gmail';
+import { folderCounts, listStored, readSyncState, saveMessages, writeSyncState } from '@/lib/mail/store';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
+const FOLDERS: MailFolder[] = ['inbox', 'sent', 'drafts', 'starred', 'archived'];
+
+function isFolder(value: string | null): value is MailFolder {
+  return value !== null && (FOLDERS as string[]).includes(value);
+}
+
+/**
+ * GET /api/mail/messages
+ *
+ *   ?connectionId=&folder=&search=&page=        → stored page
+ *   &sync=1                                       → pull a fresh page from the provider first
+ *
+ * Reading is always from our own table, never straight from the provider. That
+ * is what makes a folder switch instant and what keeps the API quota flat no
+ * matter how often a list is reopened. `sync=1` is the only path that touches
+ * Google, and it is only sent by an explicit Refresh.
+ */
+export async function GET(request: Request) {
+  try {
+    const session = await requirePermission('read_own_mail');
+    if (!session.staffId) {
+      return NextResponse.json({ error: 'This account has no staff record.' }, { status: 409 });
+    }
+
+    const url = new URL(request.url);
+    const connectionId = url.searchParams.get('connectionId') ?? '';
+    const folderParam = url.searchParams.get('folder');
+    const folder: MailFolder = isFolder(folderParam) ? folderParam : 'inbox';
+    const search = url.searchParams.get('search') ?? '';
+    const page = Math.max(Number(url.searchParams.get('page') ?? '0') || 0, 0);
+    const wantsSync = url.searchParams.get('sync') === '1';
+
+    // Ownership first: getConnection filters by profile id, so another person's
+    // connection id simply does not resolve.
+    const connection = await getConnection(session.staffId, connectionId);
+    if (!connection) {
+      return NextResponse.json({ error: 'That mailbox is not connected to your account.' }, { status: 404 });
+    }
+    if (connection.status !== 'connected') {
+      return NextResponse.json(
+        { error: 'This mailbox needs to be reconnected before mail can be read.', needsReconnect: true },
+        { status: 409 },
+      );
+    }
+
+    let syncError: string | null = null;
+
+    if (wantsSync) {
+      const token = await getAccessToken(session.staffId, connection.id, { request });
+      if (!token.ok) {
+        return NextResponse.json(
+          { error: token.message, needsReconnect: token.reason === 'reconnect_required' },
+          { status: token.reason === 'transient' ? 503 : 409 },
+        );
+      }
+
+      try {
+        // Page tokens are per-folder listings, so a fresh folder starts at page
+        // one rather than resuming a cursor that belongs to another query.
+        const pageToken = folder === 'inbox' && page > 0
+          ? (await readSyncState(connection.id)).cursor
+          : null;
+        const listing = await listMessages({
+          provider: connection.provider,
+          accessToken: token.accessToken,
+          folder,
+          search,
+          pageToken,
+          maxResults: 25,
+        });
+        await saveMessages(connection.id, listing.messages);
+        await writeSyncState({
+          connectionId: connection.id,
+          cursor: listing.nextPageToken,
+          backfillComplete: !listing.nextPageToken,
+          full: page === 0,
+          incremental: page > 0,
+        });
+      } catch (error) {
+        if (error instanceof MailProviderError && error.code === 'not_implemented') {
+          return NextResponse.json({ error: error.message, unsupported: true }, { status: 501 });
+        }
+        if (error instanceof MailProviderError && error.code === 'unauthorized') {
+          return NextResponse.json({ error: 'The provider rejected the access token. Refresh again.', needsReconnect: true }, { status: 409 });
+        }
+        // A provider outage must not hide mail already stored locally.
+        syncError = error instanceof Error ? error.message : 'The provider could not be reached.';
+        await recordMailActivity({
+          profileId: session.staffId,
+          connectionId: connection.id,
+          action: 'sync_failed',
+          targetRef: folder,
+          outcome: 'error',
+          detail: syncError.slice(0, 300),
+          request,
+        }).catch(() => undefined);
+      }
+    }
+
+    const limit = 25;
+    const [{ messages, total }, counts] = await Promise.all([
+      listStored({ connectionId: connection.id, folder, search, limit, offset: page * limit }),
+      folderCounts(connection.id),
+    ]);
+
+    const sync = await readSyncState(connection.id);
+
+    return NextResponse.json({
+      folder,
+      page,
+      total,
+      pageSize: limit,
+      messages: messages.map((message) => ({
+        id: message.providerMessageId,
+        threadId: message.providerThreadId,
+        subject: message.subject,
+        from: message.fromName ?? message.fromAddress,
+        fromAddress: message.fromAddress,
+        to: message.toAddresses,
+        snippet: message.snippet,
+        isUnread: message.isUnread,
+        isStarred: message.isStarred,
+        hasAttachments: message.hasAttachments,
+        date: message.internalDate,
+      })),
+      counts,
+      sync: {
+        lastFullSyncAt: sync.lastFullSyncAt,
+        lastIncrementalSyncAt: sync.lastIncrementalSyncAt,
+        backfillComplete: sync.backfillComplete,
+      },
+      syncError,
+      source: 'provider',
+    });
+  } catch (error) {
+    if (isPermissionError(error)) return NextResponse.json({ error: error.message }, { status: error.status });
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : 'Mail could not be read.' },
+      { status: 500 },
+    );
+  }
+}

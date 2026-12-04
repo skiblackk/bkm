@@ -6,6 +6,7 @@ import {
   PenLine, Plug, RefreshCw, Search, Send, ShieldCheck, Star, Trash2, Unplug,
 } from 'lucide-react';
 import { PageTitle } from './ui';
+import MailInbox from './mail-inbox';
 
 /**
  * BKM Mail.
@@ -346,109 +347,19 @@ export default function MailWorkspace() {
 
       {active.length === 0 ? (
         <Disconnected state={state} onConnect={connect} connecting={connecting} guidance={guidance} />
+      ) : active.length === 1 ? (
+        <MailInbox connectionId={active[0].id} onNeedsReconnect={() => void load()} />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[190px_minmax(0,1fr)]">
-          {/* Left navigation */}
-          <aside className="space-y-3">
-            <div className="rounded-xl border border-line bg-white p-2 shadow-panel">
-              <button
-                type="button"
-                disabled
-                title="Compose arrives with the sending phase"
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-navy px-3 py-2 text-[11px] font-bold text-white opacity-60"
-              >
-                <PenLine size={13} /> Compose
-              </button>
-              <nav className="mt-2 space-y-0.5">
-                {FOLDERS.map((item) => {
-                  const Icon = item.icon;
-                  const current = folder === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => { setFolder(item.id); setSelected(null); }}
-                      className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] font-semibold transition-colors ${current ? 'bg-canvas-sunk text-navy' : 'text-slate-500 hover:bg-canvas hover:text-navy'}`}
-                    >
-                      <Icon size={13} /> {item.label}
-                    </button>
-                  );
-                })}
-              </nav>
-            </div>
-
-            <div className="rounded-xl border border-line bg-white p-3 shadow-panel">
-              <div className="eyebrow mb-2">Connected</div>
-              {active.map((connection) => (
-                <div key={connection.id} className="mb-2 last:mb-0">
-                  <div className="flex items-center gap-2">
-                    <ProviderMark provider={connection.provider} />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[11px] font-semibold text-navy" title={connection.emailAddress}>{connection.emailAddress}</p>
-                      <p className="text-[10px] text-slate-400">{connection.providerLabel}</p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void disconnect(connection)}
-                    disabled={busy !== null}
-                    className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded border border-line px-2 py-1 text-[10px] font-semibold text-slate-500 hover:border-red-200 hover:text-red-600 disabled:opacity-50"
-                  >
-                    {busy === connection.id ? <Loader2 size={10} className="animate-spin" /> : <Unplug size={10} />} Disconnect
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            {state.providers.some((provider) => provider.available && !active.some((connection) => connection.provider === provider.id)) && (
-              <div className="rounded-xl border border-line bg-white p-2 shadow-panel">
-                <div className="eyebrow mb-1 px-1">Add another</div>
-                {state.providers
-                  .filter((provider) => provider.available && !active.some((connection) => connection.provider === provider.id))
-                  .map((provider) => (
-                    <button
-                      key={provider.id}
-                      type="button"
-                      onClick={() => connect(provider.id)}
-                      disabled={connecting !== null}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] font-semibold text-slate-600 hover:bg-canvas"
-                    >
-                      <ProviderMark provider={provider.id} /> {provider.label}
-                    </button>
-                  ))}
+        <div className="space-y-4">
+          {active.map((connection) => (
+            <section key={connection.id}>
+              <div className="mb-2 flex items-center gap-2">
+                <ProviderMark provider={connection.provider} />
+                <span className="text-[11px] font-bold text-navy">{connection.emailAddress}</span>
               </div>
-            )}
-          </aside>
-
-          {/* List and reading pane */}
-          <section className="min-h-[520px] rounded-xl border border-line bg-white shadow-panel">
-            <div className="flex items-center gap-2 border-b border-line p-3">
-              <div className="relative flex-1">
-                <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search mail"
-                  className="h-8 w-full rounded-md border border-line pl-8 pr-2 text-xs outline-none focus:border-slate-300"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-              <div className="grid h-12 w-12 place-items-center rounded-full bg-canvas-sunk text-slate-400">
-                <Inbox size={18} />
-              </div>
-              <p className="mt-3 text-sm font-semibold text-navy">Your mailbox is connected</p>
-              <p className="mt-1 max-w-md text-xs leading-5 text-slate-500">
-                Message retrieval is not enabled on this deployment yet, so no messages are shown. Nothing is being
-                displayed from a simulated inbox &mdash; when syncing is switched on, this list will hold what your
-                provider actually returns.
-              </p>
-              <p className="mt-3 rounded border border-line bg-canvas px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-400">
-                Sync pending &middot; {folder}
-              </p>
-            </div>
-          </section>
+              <MailInbox connectionId={connection.id} onNeedsReconnect={() => void load()} />
+            </section>
+          ))}
         </div>
       )}
     </div>

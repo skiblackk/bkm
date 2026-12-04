@@ -1,0 +1,553 @@
+'use client';
+
+/**
+ * The mailbox itself: folders, a list, and a reading pane.
+ *
+ * Three rules shape everything here.
+ *
+ *  1. Nothing is shown that the provider did not return. There is no placeholder
+ *     row, no sample subject, no "demo" mode. An empty inbox says it is empty.
+ *  2. The list is served from our stored metadata, so switching folders is
+ *     instant and costs no quota. Only Refresh touches Google.
+ *  3. A body is fetched when a message is opened and never persisted, which is
+ *     what the privacy policy promises.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  Inbox,
+  Loader2,
+  Paperclip,
+  RefreshCw,
+  Search,
+  Send,
+  Star,
+  X,
+} from 'lucide-react';
+
+export type Folder = 'inbox' | 'sent' | 'drafts' | 'starred' | 'archived';
+
+type MessageBox = {
+  id: string;
+  threadId: string;
+  subject: string | null;
+  from: string | null;
+  fromAddress: string | null;
+  to: string[];
+  snippet: string | null;
+  isUnread: boolean;
+  isStarred: boolean;
+  hasAttachments: boolean;
+  date: string | null;
+};
+
+type Counts = { inbox: number; sent: number; drafts: number; starred: number; archived: number; unread: number };
+
+type FullMessage = {
+  id: string;
+  threadId: string;
+  subject: string | null;
+  from: string | null;
+  fromAddress: string | null;
+  to: string[];
+  cc: string[];
+  sentAt: string | null;
+  textBody: string;
+  htmlBody: string | null;
+  attachments: Array<{ filename: string; mimeType: string; size: number; providerAttachmentId: string }>;
+  labels: string[];
+  isUnread: boolean;
+  isStarred: boolean;
+};
+
+const FOLDERS: Array<{ id: Folder; label: string; icon: typeof Inbox }> = [
+  { id: 'inbox', label: 'Inbox', icon: Inbox },
+  { id: 'starred', label: 'Starred', icon: Star },
+  { id: 'sent', label: 'Sent', icon: Send },
+  { id: 'drafts', label: 'Drafts', icon: FileText },
+  { id: 'archived', label: 'Archived', icon: Archive },
+];
+
+function relativeDate(value: string | null): string {
+  if (!value) return '';
+  const then = new Date(value);
+  if (Number.isNaN(then.getTime())) return '';
+  const now = new Date();
+  const sameDay = then.toDateString() === now.toDateString();
+  if (sameDay) return then.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const days = (now.getTime() - then.getTime()) / 86_400_000;
+  if (days < 365) return then.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+  return then.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function initialsOf(from: string | null): string {
+  const clean = (from ?? '?').replace(/<[^>]+>/g, '').trim();
+  const parts = clean.split(/[\s.]+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? '?') + (parts[1]?.[0] ?? '')).toUpperCase().slice(0, 2);
+}
+
+export default function MailInbox({
+  connectionId,
+  onNeedsReconnect,
+}: {
+  connectionId: string;
+  onNeedsReconnect: () => void;
+}) {
+  const [folder, setFolder] = useState<Folder>('inbox');
+  const [messages, setMessages] = useState<MessageBox[]>([]);
+  const [counts, setCounts] = useState<Counts | null>(null);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
+  const [query, setQuery] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState('');
+  const [syncError, setSyncError] = useState('');
+  const [lastSynced, setLastSynced] = useState<string | null>(null);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [open, setOpen] = useState<FullMessage | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState('');
+  const [readOnly, setReadOnly] = useState(false);
+
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasLoadedOnce = useRef(false);
+
+  const fetchPage = useCallback(
+    async (options: { sync?: boolean; folder?: Folder; page?: number; search?: string } = {}) => {
+      const targetFolder = options.folder ?? folder;
+      const targetPage = options.page ?? page;
+      const targetSearch = options.search ?? searchTerm;
+      const sync = options.sync ?? false;
+
+      if (sync) setSyncing(true);
+      else if (!hasLoadedOnce.current) setLoading(true);
+      setError('');
+
+      try {
+        const params = new URLSearchParams({
+          connectionId,
+          folder: targetFolder,
+          page: String(targetPage),
+        });
+        if (targetSearch) params.set('search', targetSearch);
+        if (sync) params.set('sync', '1');
+
+        const response = await fetch(`/api/mail/messages?${params.toString()}`, { cache: 'no-store' });
+        const payload = await response.json().catch(() => ({}));
+
+        if (response.status === 409 && payload.needsReconnect) {
+          onNeedsReconnect();
+          return;
+        }
+        if (!response.ok) {
+          setError(payload.error ?? 'Mail could not be loaded.');
+          return;
+        }
+
+        setMessages(payload.messages ?? []);
+        setCounts(payload.counts ?? null);
+        setTotal(payload.total ?? 0);
+        setLastSynced(payload.sync?.lastFullSyncAt ?? payload.sync?.lastIncrementalSyncAt ?? null);
+        setSyncError(payload.syncError ?? '');
+        hasLoadedOnce.current = true;
+      } catch {
+        setError('The workspace could not be reached.');
+      } finally {
+        setSyncing(false);
+        setLoading(false);
+      }
+    },
+    [connectionId, folder, page, searchTerm, onNeedsReconnect],
+  );
+
+  // First paint pulls what is already stored, without spending provider quota.
+  useEffect(() => {
+    void fetchPage({ folder: 'inbox', page: 0, search: '' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionId]);
+
+  const chooseFolder = (next: Folder) => {
+    setFolder(next);
+    setPage(0);
+    setSelectedId(null);
+    setOpen(null);
+    void fetchPage({ folder: next, page: 0 });
+  };
+
+  const syncNow = () => {
+    setPage(0);
+    void fetchPage({ sync: true, page: 0 });
+  };
+
+  const onSearchChange = (value: string) => {
+    setQuery(value);
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => {
+      setSearchTerm(value);
+      setPage(0);
+      setSelectedId(null);
+      setOpen(null);
+      void fetchPage({ folder, page: 0, search: value });
+    }, 350);
+  };
+
+  const openMessage = async (message: MessageBox) => {
+    setSelectedId(message.id);
+    setOpen(null);
+    setOpenError('');
+    setOpening(true);
+    setReadOnly(false);
+
+    // Optimistic local read marker: the list should not keep showing bold while
+    // the body loads, but the truth still comes from the provider below.
+    if (message.isUnread) {
+      setMessages((current) => current.map((item) => (item.id === message.id ? { ...item, isUnread: false } : item)));
+    }
+
+    try {
+      const response = await fetch(
+        `/api/mail/messages/${encodeURIComponent(message.id)}?connectionId=${encodeURIComponent(connectionId)}`,
+        { cache: 'no-store' },
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (response.status === 409 && payload.needsReconnect) {
+        onNeedsReconnect();
+        return;
+      }
+      if (!response.ok) {
+        setOpenError(payload.error ?? 'This message could not be opened.');
+        return;
+      }
+      setOpen(payload as FullMessage);
+
+      if (message.isUnread) {
+        void fetch(`/api/mail/messages/${encodeURIComponent(message.id)}/state`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ connectionId, action: 'read' }),
+        }).then(async (res) => {
+          if (!res.ok) {
+            // Marking read failed; put the bold back rather than lie about it.
+            setMessages((current) => current.map((item) => (item.id === message.id ? { ...item, isUnread: true } : item)));
+            return;
+          }
+          setCounts((current) => (current ? { ...current, unread: Math.max(0, current.unread - 1) } : current));
+        });
+      }
+    } catch {
+      setOpenError('The message could not be opened.');
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  const toggleStar = async (message: MessageBox) => {
+    const action = message.isStarred ? 'unstar' : 'star';
+    setMessages((current) => current.map((item) => (item.id === message.id ? { ...item, isStarred: !item.isStarred } : item)));
+    try {
+      const response = await fetch(`/api/mail/messages/${encodeURIComponent(message.id)}/state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connectionId, action }),
+      });
+      if (!response.ok) {
+        setMessages((current) => current.map((item) => (item.id === message.id ? { ...item, isStarred: message.isStarred } : item)));
+        if (response.status === 409) onNeedsReconnect();
+      }
+    } catch {
+      setMessages((current) => current.map((item) => (item.id === message.id ? { ...item, isStarred: message.isStarred } : item)));
+    }
+  };
+
+  const archive = async (message: MessageBox) => {
+    const response = await fetch(`/api/mail/messages/${encodeURIComponent(message.id)}/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connectionId, action: 'archive' }),
+    });
+    if (response.ok) {
+      setMessages((current) => current.filter((item) => item.id !== message.id));
+      if (selectedId === message.id) {
+        setSelectedId(null);
+        setOpen(null);
+      }
+      void fetchPage({ page });
+    } else if (response.status === 409) {
+      onNeedsReconnect();
+    }
+  };
+
+  const pageCount = Math.max(1, Math.ceil(total / 25));
+  const activeFolderLabel = FOLDERS.find((item) => item.id === folder)?.label ?? 'Inbox';
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[178px_minmax(0,1fr)]">
+      {/* Folders */}
+      <aside className="space-y-3">
+        <div className="rounded-xl border border-line bg-white p-2 shadow-panel">
+          {FOLDERS.map((item) => {
+            const Icon = item.icon;
+            const current = folder === item.id;
+            const badge = item.id === 'inbox' && counts?.unread ? counts.unread : null;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => chooseFolder(item.id)}
+                className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] font-semibold transition-colors ${
+                  current ? 'bg-canvas-sunk text-navy' : 'text-slate-500 hover:bg-canvas hover:text-navy'
+                }`}
+              >
+                <Icon size={13} />
+                <span className="flex-1">{item.label}</span>
+                {badge ? (
+                  <span className="rounded-full bg-navy px-1.5 py-0.5 text-[9px] font-bold text-white">{badge}</span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={syncNow}
+          disabled={syncing}
+          className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy shadow-panel transition hover:border-gold hover:bg-gold/10 disabled:opacity-50"
+        >
+          {syncing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+          {syncing ? 'Checking mail…' : 'Check for new mail'}
+        </button>
+
+        {lastSynced && (
+          <p className="px-1 text-[10px] leading-4 text-slate-400">
+            Last checked {new Date(lastSynced).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+          </p>
+        )}
+
+        {syncError && (
+          <p className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] leading-4 text-amber-800">
+            {syncError}
+          </p>
+        )}
+      </aside>
+
+      {/* List + reading pane */}
+      <section className="overflow-hidden rounded-xl border border-line bg-white shadow-panel">
+        <div className="flex items-center gap-2 border-b border-line p-3">
+          <div className="relative flex-1">
+            <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              value={query}
+              onChange={(event) => onSearchChange(event.target.value)}
+              placeholder={`Search ${activeFolderLabel.toLowerCase()}`}
+              className="h-8 w-full rounded-md border border-line pl-8 pr-2 text-xs outline-none focus:border-gold"
+            />
+          </div>
+          {opening || loading ? <Loader2 size={13} className="animate-spin text-slate-400" /> : null}
+        </div>
+
+        {error && (
+          <div className="flex items-start gap-2 border-b border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">
+            <AlertTriangle size={13} className="mt-0.5 shrink-0" /> <span>{error}</span>
+          </div>
+        )}
+
+        <div className="grid min-h-[440px] md:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
+          {/* Message list */}
+          <div className={`border-line md:border-r ${selectedId ? 'hidden md:block' : ''}`}>
+            {loading ? (
+              <div className="flex items-center gap-2 p-6 text-xs text-slate-400">
+                <Loader2 size={13} className="animate-spin" /> Loading mail…
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="px-5 py-14 text-center">
+                <div className="mx-auto grid h-11 w-11 place-items-center rounded-full bg-canvas-sunk text-slate-400">
+                  <Inbox size={17} />
+                </div>
+                <p className="mt-3 text-xs font-semibold text-navy">
+                  {searchTerm ? 'Nothing matches that search' : `${activeFolderLabel} is empty`}
+                </p>
+                <p className="mx-auto mt-1 max-w-[240px] text-[11px] leading-5 text-slate-500">
+                  {searchTerm
+                    ? 'Try a different word, or clear the search to see everything in this folder.'
+                    : folder === 'inbox'
+                      ? 'Press “Check for new mail” to fetch what your provider has.'
+                      : 'Messages appear here once your provider has been checked.'}
+                </p>
+              </div>
+            ) : (
+              <ul className="max-h-[70vh] divide-y divide-line overflow-y-auto">
+                {messages.map((message) => (
+                  <li key={message.id}>
+                    <button
+                      type="button"
+                      onClick={() => void openMessage(message)}
+                      className={`flex w-full gap-2.5 p-3 text-left transition-colors hover:bg-canvas/70 ${
+                        selectedId === message.id ? 'bg-canvas-sunk/60' : ''
+                      }`}
+                    >
+                      <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-navy/8 text-[9px] font-bold text-navy">
+                        {initialsOf(message.from)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline gap-2">
+                          <span className={`min-w-0 flex-1 truncate text-[11.5px] ${message.isUnread ? 'font-bold text-navy' : 'font-semibold text-slate-700'}`}>
+                            {message.from ?? message.fromAddress ?? 'Unknown sender'}
+                          </span>
+                          <span className="shrink-0 text-[9.5px] text-slate-400">{relativeDate(message.date)}</span>
+                        </span>
+                        <span className={`mt-0.5 block truncate text-[11.5px] ${message.isUnread ? 'font-semibold text-navy' : 'text-slate-600'}`}>
+                          {message.subject || '(no subject)'}
+                        </span>
+                        <span className="mt-0.5 flex items-center gap-1.5">
+                          <span className="min-w-0 flex-1 truncate text-[10.5px] leading-4 text-slate-400">{message.snippet}</span>
+                          {message.hasAttachments && <Paperclip size={10} className="shrink-0 text-slate-400" />}
+                          {message.isStarred && <Star size={10} className="shrink-0 fill-gold text-gold" />}
+                          {message.isUnread && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-navy" />}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {total > 25 && (
+              <div className="flex items-center justify-between border-t border-line px-3 py-2 text-[10px] text-slate-500">
+                <button
+                  type="button"
+                  disabled={page === 0}
+                  onClick={() => { const next = page - 1; setPage(next); void fetchPage({ page: next }); }}
+                  className="flex items-center gap-1 rounded px-1.5 py-1 font-semibold disabled:opacity-30"
+                >
+                  <ChevronLeft size={11} /> Newer
+                </button>
+                <span>{page + 1} of {pageCount}</span>
+                <button
+                  type="button"
+                  disabled={page + 1 >= pageCount}
+                  onClick={() => { const next = page + 1; setPage(next); void fetchPage({ page: next }); }}
+                  className="flex items-center gap-1 rounded px-1.5 py-1 font-semibold disabled:opacity-30"
+                >
+                  Older <ChevronRight size={11} />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Reading pane */}
+          <div className={`min-w-0 ${selectedId ? '' : 'hidden md:block'}`}>
+            {!selectedId ? (
+              <div className="flex h-full flex-col items-center justify-center px-6 py-16 text-center">
+                <div className="grid h-12 w-12 place-items-center rounded-full bg-canvas-sunk text-slate-400">
+                  <Inbox size={18} />
+                </div>
+                <p className="mt-3 text-xs font-semibold text-navy">Nothing selected</p>
+                <p className="mt-1 max-w-[260px] text-[11px] leading-5 text-slate-500">
+                  Choose a message to read it. Message bodies are fetched when you open them and are never stored.
+                </p>
+              </div>
+            ) : opening ? (
+              <div className="flex items-center gap-2 p-6 text-xs text-slate-400">
+                <Loader2 size={13} className="animate-spin" /> Opening…
+              </div>
+            ) : openError ? (
+              <div className="p-4">
+                <button type="button" onClick={() => { setSelectedId(null); setOpen(null); }} className="mb-3 flex items-center gap-1 text-[11px] font-semibold text-slate-500 md:hidden">
+                  <ChevronLeft size={12} /> Back
+                </button>
+                <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">
+                  <AlertTriangle size={13} className="mt-0.5 shrink-0" /> <span>{openError}</span>
+                </div>
+              </div>
+            ) : open ? (
+              <div className="flex h-full flex-col">
+                <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedId(null); setOpen(null); }}
+                    className="mr-1 flex items-center gap-0.5 text-[11px] font-semibold text-slate-500 md:hidden"
+                  >
+                    <ChevronLeft size={13} /> Back
+                  </button>
+                  <div className="flex-1" />
+                  <button
+                    type="button"
+                    disabled={readOnly}
+                    onClick={() => { if (open) void toggleStar({ ...open, snippet: '', to: open.to, hasAttachments: open.attachments.length > 0, date: open.sentAt, from: open.from, fromAddress: open.fromAddress } as MessageBox); }}
+                    className="rounded p-1.5 text-slate-400 transition hover:bg-canvas hover:text-gold"
+                    title={open.isStarred ? 'Remove star' : 'Star'}
+                  >
+                    <Star size={14} className={open.isStarred ? 'fill-gold text-gold' : ''} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={readOnly}
+                    onClick={() => { if (open) void archive({ ...open, snippet: '', to: open.to, hasAttachments: open.attachments.length > 0, date: open.sentAt, from: open.from, fromAddress: open.fromAddress } as MessageBox); }}
+                    className="rounded p-1.5 text-slate-400 transition hover:bg-canvas hover:text-navy"
+                    title="Archive"
+                  >
+                    <Archive size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedId(null); setOpen(null); }}
+                    className="hidden rounded p-1.5 text-slate-400 transition hover:bg-canvas md:block"
+                    title="Close"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto px-5 py-4" style={{ maxHeight: '62vh' }}>
+                  <h2 className="text-[15px] font-semibold leading-6 tracking-[-0.01em] text-navy">
+                    {open.subject || '(no subject)'}
+                  </h2>
+                  <div className="mt-2.5 flex items-start gap-2.5">
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-navy/8 text-[10px] font-bold text-navy">
+                      {initialsOf(open.from)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[11.5px] font-semibold text-navy">{open.from ?? open.fromAddress ?? 'Unknown sender'}</p>
+                      <p className="truncate text-[10.5px] text-slate-400">
+                        {open.fromAddress}
+                        {open.sentAt ? ` · ${new Date(open.sentAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}
+                      </p>
+                      {open.to.length > 0 && (
+                        <p className="mt-0.5 truncate text-[10px] text-slate-400">to {open.to.join(', ')}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  {open.attachments.length > 0 && (
+                    <div className="mt-4 space-y-1.5">
+                      {open.attachments.map((file) => (
+                        <div key={file.providerAttachmentId} className="flex items-center gap-2 rounded-md border border-line bg-canvas/60 px-2.5 py-1.5">
+                          <Paperclip size={11} className="shrink-0 text-slate-400" />
+                          <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold text-slate-600">{file.filename}</span>
+                          <span className="shrink-0 text-[9.5px] text-slate-400">{Math.max(1, Math.round(file.size / 1024))} KB</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="mt-4 whitespace-pre-wrap break-words border-t border-line pt-4 text-[12px] leading-6 text-slate-700">
+                    {open.textBody || <span className="text-slate-400">This message has no readable text body.</span>}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
