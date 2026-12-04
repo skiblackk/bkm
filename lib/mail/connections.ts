@@ -133,6 +133,31 @@ function toConnection(row: ConnectionRow): MailConnection {
 
 const COLUMNS = 'id, profile_id, provider, email_address, provider_account_id, status, granted_scopes, last_error, last_synced_at, connected_at';
 
+
+/**
+ * Whether this person may attach this mailbox address.
+ *
+ * OAuth proves control of an account, not ownership of it: a signed-in employee
+ * can complete a consent for any Google account they can log into. Without this
+ * check, publishing the OAuth app would let anyone attach anyone's mailbox.
+ *
+ * Checked in the database rather than here so one rule governs every caller:
+ * the address must be on the person's own profile, or an administrator must
+ * have authorised that exact address for them.
+ */
+export async function canAttachAddress(profileId: string, emailAddress: string): Promise<boolean> {
+  const { data, error } = await db().rpc('mail_address_allowed', {
+    target_profile: profileId,
+    candidate_email: emailAddress,
+  });
+  if (error) {
+    // Refuse on error. An identity check that fails open is not an identity check.
+    console.error('mail_address_allowed failed:', error.message);
+    return false;
+  }
+  return data === true;
+}
+
 /** A person's own connections. Service key + explicit profile filter. */
 export async function listConnections(profileId: string): Promise<MailConnection[]> {
   const { data, error } = await db()

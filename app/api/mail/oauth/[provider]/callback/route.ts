@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import { requirePermission } from '@/lib/auth';
 import { isPermissionError } from '@/lib/permissions';
 import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
-import { recordMailActivity, saveConnection, safeEqual, MailConfigError } from '@/lib/mail/connections';
+import { canAttachAddress, recordMailActivity, safeEqual, MailConfigError, saveConnection } from '@/lib/mail/connections';
 import {
   PROVIDERS, baseUrl, exchangeCode, fetchProviderProfile, isMailProvider, redirectUri,
 } from '@/lib/mail/providers';
@@ -81,6 +81,25 @@ export async function GET(request: Request, context: { params: Promise<{ provide
       return fail(
         'norefresh',
         'The provider did not issue a refresh token, so the connection would expire within the hour. Remove BKM from your account permissions and connect again.',
+      );
+    }
+
+    // OAuth proves the employee controls this account, not that the account is
+    // theirs. Refuse before anything is written: no credential is sealed, no
+    // connection row is created, and the attempt is recorded as denied.
+    const allowed = await canAttachAddress(session.staffId, profile.email);
+    if (!allowed) {
+      await recordMailActivity({
+        profileId: session.staffId,
+        action: 'connect_refused_identity',
+        targetRef: profile.email,
+        outcome: 'denied',
+        detail: 'The mailbox address is neither on this profile nor authorised by an administrator.',
+        request,
+      }).catch(() => undefined);
+      return fail(
+        'identity',
+        `${profile.email} is not the address on your BKM profile, and no administrator has authorised it for you. Ask an administrator to authorise this mailbox, or connect the address on your profile.`,
       );
     }
 
