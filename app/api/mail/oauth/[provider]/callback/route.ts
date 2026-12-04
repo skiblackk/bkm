@@ -1,0 +1,111 @@
+import { NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
+import { requirePermission } from '@/lib/auth';
+import { isPermissionError } from '@/lib/permissions';
+import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
+import { recordMailActivity, saveConnection, safeEqual, MailConfigError } from '@/lib/mail/connections';
+import {
+  PROVIDERS, baseUrl, exchangeCode, fetchProviderProfile, isMailProvider, redirectUri,
+} from '@/lib/mail/providers';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+/**
+ * GET /api/mail/oauth/[provider]/callback
+ *
+ * Completes the flow. A connection row is written **only** when all of the
+ * following are true, in this order:
+ *
+ *   1. the `state` matches the cookie set at the start of this flow;
+ *   2. the provider accepts the code and returns a token;
+ *   3. the provider confirms the account identity from that token;
+ *   4. a refresh token was actually issued.
+ *
+ * Any failure redirects back to /mail with a readable reason and writes nothing.
+ * There is no path through this handler that stores an assumed mailbox.
+ */
+export async function GET(request: Request, context: { params: Promise<{ provider: string }> }) {
+  const { provider } = await context.params;
+  const url = new URL(request.url);
+  const fail = (code: string, message: string) =>
+    NextResponse.redirect(new URL(`/mail?error=${encodeURIComponent(code)}&detail=${encodeURIComponent(message.slice(0, 300))}`, url.origin));
+
+  try {
+    if (!hasSupabaseConfiguration) return fail('config', 'The production repository is not configured.');
+    if (!isMailProvider(provider)) return fail('provider', 'Unknown mail provider.');
+
+    const session = await requirePermission('connect_mail_account');
+    if (!session.staffId) return fail('nostaff', 'This account has no staff record.');
+
+    // The provider sends its own error when the employee declines.
+    const providerError = url.searchParams.get('error');
+    if (providerError) {
+      await recordMailActivity({
+        profileId: session.staffId, action: 'connect_denied', targetRef: provider,
+        outcome: 'denied', detail: url.searchParams.get('error_description') ?? providerError, request,
+      });
+      return fail('denied', 'You cancelled the connection, or the provider declined it. Nothing was connected.');
+    }
+
+    const code = url.searchParams.get('code');
+    const state = url.searchParams.get('state');
+    const cookieStore = await cookies();
+    const expectedState = cookieStore.get(`mail_oauth_state_${provider}`)?.value;
+    const verifier = cookieStore.get(`mail_oauth_verifier_${provider}`)?.value;
+
+    // Clear the handshake cookies whatever happens next: they are single-use.
+    cookieStore.delete(`mail_oauth_state_${provider}`);
+    cookieStore.delete(`mail_oauth_verifier_${provider}`);
+
+    if (!code) return fail('nocode', 'The provider did not return an authorisation code.');
+    if (!state || !expectedState || !safeEqual(state, expectedState)) {
+      await recordMailActivity({
+        profileId: session.staffId, action: 'connect_rejected', targetRef: provider,
+        outcome: 'denied', detail: 'OAuth state mismatch.', request,
+      });
+      return fail('state', 'The security check on this connection failed. Start the connection again.');
+    }
+    if (!verifier) return fail('verifier', 'The connection expired before it finished. Try again.');
+
+    const tokens = await exchangeCode({
+      provider,
+      code,
+      codeVerifier: verifier,
+      redirectUri: redirectUri(provider, baseUrl(request)),
+    });
+
+    const profile = await fetchProviderProfile(provider, tokens.access_token);
+
+    if (!tokens.refresh_token) {
+      return fail(
+        'norefresh',
+        'The provider did not issue a refresh token, so the connection would expire within the hour. Remove BKM from your account permissions and connect again.',
+      );
+    }
+
+    const connection = await saveConnection({
+      profileId: session.staffId,
+      provider,
+      emailAddress: profile.email,
+      providerAccountId: profile.accountId,
+      grantedScopes: (tokens.scope ?? '').split(/[\s,]+/).filter(Boolean),
+      refreshToken: tokens.refresh_token,
+    });
+
+    await recordMailActivity({
+      profileId: session.staffId,
+      connectionId: connection.id,
+      action: 'connected',
+      targetRef: profile.email,
+      detail: `${PROVIDERS[provider].label} mailbox connected.`,
+      request,
+    });
+
+    return NextResponse.redirect(new URL(`/mail?connected=${encodeURIComponent(profile.email)}`, url.origin));
+  } catch (error) {
+    if (isPermissionError(error)) return fail('permission', error.message);
+    if (error instanceof MailConfigError) return fail('config', error.message);
+    return fail('exchange', error instanceof Error ? error.message : 'The connection could not be completed.');
+  }
+}

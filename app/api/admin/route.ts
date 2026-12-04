@@ -5,6 +5,7 @@ import { listWorkspaceUsers, provisionUser, wipeWorkspaceData } from '@/lib/data
 import { addStaffMember, approveDocument, assignTask, getAccounting, getAttendance, getDocumentIntelligence, getInternalMessages, getSnapshot, removeUser, sendInternalMessage, updateAttendance, getAuditEvents, recordAudit } from '@/lib/data-access';
 import { getCommunicationAlerts, getWebhookStatus } from '@/lib/communication-webhooks';
 import { getIntegrationStatus } from '@/lib/integrations';
+import { getRespondIoStatus } from '@/lib/respond-io';
 import { decideAiTriage, getAiTriageItems } from '@/lib/ai-triage';
 import { businessDate } from '@/lib/business-clock';
 import { getAttendanceCompliance, getAttendanceCandidates, listAttendanceAlerts, runMissingCheckInSweep } from '@/lib/attendance-alerts';
@@ -96,7 +97,7 @@ export async function GET() {
   const communicationAlerts = getCommunicationAlerts();
   const compliance = canSeeCompliance ? await getAttendanceCompliance(todayKey).catch(() => null) : null;
   const leave = await loadLeaveQueue(session);
-  return NextResponse.json({ leave, snapshot, attendance, missing, compliance, attendanceAlerts: canSeeCompliance ? await listAttendanceAlerts().catch(() => []) : [], accounting: await getAccounting(), document: await getDocumentIntelligence(), messages: await getInternalMessages(), webhooks: getWebhookStatus(), integrations: getIntegrationStatus(), communicationAlerts, aiTriage: getAiTriageItems(communicationAlerts), users: await listWorkspaceUsers(), audit: await getAuditEvents(), environment: { mode: 'production', today: todayKey } });
+  return NextResponse.json({ leave, snapshot, attendance, missing, compliance, attendanceAlerts: canSeeCompliance ? await listAttendanceAlerts().catch(() => []) : [], accounting: await getAccounting(), document: await getDocumentIntelligence(), messages: await getInternalMessages(), webhooks: getWebhookStatus(), integrations: getIntegrationStatus(await countMailConnections(), respondIoStatus()), communicationAlerts, aiTriage: getAiTriageItems(communicationAlerts), users: await listWorkspaceUsers(), audit: await getAuditEvents(), environment: { mode: 'production', today: todayKey } });
   } catch (error) {
     const status = error instanceof PermissionError ? error.status : 500;
     return NextResponse.json({ error: error instanceof Error ? error.message : 'The admin workspace could not be loaded.' }, { status });
@@ -279,4 +280,38 @@ export async function POST(request: Request) {
     const status = error instanceof PermissionError ? error.status : 400;
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Admin action failed.' }, { status });
   }
+}
+
+/**
+ * Live mailbox connections, counted from the database.
+ *
+ * This is the evidence behind the "connected" statement in the admin console.
+ * It counts only rows whose status is `connected`, so a revoked or errored
+ * connection is not reported as working.
+ */
+async function countMailConnections() {
+  const admin = createSupabaseAdminClient();
+  if (!admin) return { connected: 0, providers: { google: 0, microsoft: 0 } };
+  const { data } = await admin
+    .from('mail_connections')
+    .select('provider')
+    .eq('status', 'connected');
+  const rows = data ?? [];
+  return {
+    connected: rows.length,
+    providers: {
+      google: rows.filter((row: { provider: string }) => row.provider === 'google').length,
+      microsoft: rows.filter((row: { provider: string }) => row.provider === 'microsoft').length,
+    },
+  };
+}
+
+/** The relay's real state, so a missing relay is reported as missing. */
+function respondIoStatus() {
+  const status = getRespondIoStatus();
+  return {
+    bridgeConfigured: Boolean(status.bridgeConfigured),
+    bridgeMessage: String(status.bridgeMessage ?? ''),
+    gmailChannelConfigured: Boolean(process.env.BKM_GMAIL_WEBHOOK_SECRET),
+  };
 }

@@ -127,6 +127,13 @@ CATALOGUE = [
     ("manage_clients", "engagements", "manage", "Legacy: manage clients and engagements", False),
     ("manage_tasks", "tasks", "manage", "Legacy: create and update tasks", False),
     ("manage_documents", "documents", "manage", "Legacy: upload and review documents", False),
+    # 3.9 Email (BKM Mail)
+    ("connect_mail_account", "mail", "connect", "Connect a personal Google or Microsoft mailbox to BKM Mail", False),
+    ("read_own_mail", "mail", "view", "Read and search the employee's own connected mailbox", True),
+    ("send_own_mail", "mail", "send", "Send, reply and forward from the employee's own connected mailbox", True),
+    ("manage_own_mail_drafts", "mail", "create", "Create, edit and discard drafts in the employee's own mailbox", False),
+    ("use_mail_assistant", "mail", "use", "Ask the AI assistant to summarise, explain or draft email content", True),
+    ("disconnect_mail_account", "mail", "delete", "Disconnect a mailbox and revoke the stored credentials", False),
 ]
 
 LEGACY_KEYS = {"manage_clients", "manage_tasks", "manage_documents", "view_dashboard", "use_assistant", "send_messages", "view_finance"}
@@ -236,7 +243,8 @@ ROLE_TEMPLATES = {
                      "summarise_documents"]))),
 }
 
-ADMIN_BYPASS_EXCLUSIONS = ["view_payroll", "view_confidential_documents"]
+ADMIN_BYPASS_EXCLUSIONS = ["view_payroll", "view_confidential_documents",
+                           "read_own_mail", "send_own_mail", "use_mail_assistant"]
 RESOURCE_TYPE_ALLOWLIST = ["engagement", "project", "document", "report", "journal_entry", "team"]
 ACCESS_LEVELS = ["view", "contribute", "edit", "manage"]
 

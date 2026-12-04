@@ -104,14 +104,20 @@ export const PERMISSION_CATALOGUE: readonly PermissionEntry[] = [
   { key: 'manage_clients', workspace: 'engagements', action: 'manage', description: 'Legacy: manage clients and engagements', sensitive: false, legacy: true },
   { key: 'manage_tasks', workspace: 'tasks', action: 'manage', description: 'Legacy: create and update tasks', sensitive: false, legacy: true },
   { key: 'manage_documents', workspace: 'documents', action: 'manage', description: 'Legacy: upload and review documents', sensitive: false, legacy: true },
+  { key: 'connect_mail_account', workspace: 'mail', action: 'connect', description: 'Connect a personal Google or Microsoft mailbox to BKM Mail', sensitive: false, legacy: false },
+  { key: 'read_own_mail', workspace: 'mail', action: 'view', description: 'Read and search the employee\'s own connected mailbox', sensitive: true, legacy: false },
+  { key: 'send_own_mail', workspace: 'mail', action: 'send', description: 'Send, reply and forward from the employee\'s own connected mailbox', sensitive: true, legacy: false },
+  { key: 'manage_own_mail_drafts', workspace: 'mail', action: 'create', description: 'Create, edit and discard drafts in the employee\'s own mailbox', sensitive: false, legacy: false },
+  { key: 'use_mail_assistant', workspace: 'mail', action: 'use', description: 'Ask the AI assistant to summarise, explain or draft email content', sensitive: true, legacy: false },
+  { key: 'disconnect_mail_account', workspace: 'mail', action: 'delete', description: 'Disconnect a mailbox and revoke the stored credentials', sensitive: false, legacy: false },
 ];
 
 export type PermissionKey = (typeof PERMISSION_CATALOGUE)[number]['key'];
 export const PERMISSION_KEYS: ReadonlySet<string> = new Set(PERMISSION_CATALOGUE.map((entry) => entry.key));
-
+export const WORKSPACES = ['dashboard', 'tasks', 'projects', 'documents', 'finance', 'people', 'communications', 'ai', 'administration', 'engagements', 'teams'] as const;
 export const RESOURCE_TYPES = ['engagement', 'project', 'document', 'report', 'journal_entry', 'team'] as const;
 export const ACCESS_LEVELS = ['view', 'contribute', 'edit', 'manage'] as const;
-export const ADMIN_BYPASS_EXCLUSIONS: readonly string[] = ['view_payroll', 'view_confidential_documents'];
+export const ADMIN_BYPASS_EXCLUSIONS: readonly string[] = ['view_payroll', 'view_confidential_documents', 'read_own_mail', 'send_own_mail', 'use_mail_assistant'];
 
 export const ROLE_TEMPLATES: Record<string, { description: string; systemRole: boolean; permissions: string[] }> = {
   'CEO / Managing Partner': { description: 'Full authorised access across company workspaces, executive reporting, financial oversight, user oversight and system governance.', systemRole: true, permissions: [
@@ -130,6 +136,7 @@ export const ROLE_TEMPLATES: Record<string, { description: string; systemRole: b
     'assign_tasks',
     'close_accounting_periods',
     'comment_on_tasks',
+    'connect_mail_account',
     'create_document_drafts',
     'create_group_conversations',
     'create_journal_entries',
@@ -141,6 +148,7 @@ export const ROLE_TEMPLATES: Record<string, { description: string; systemRole: b
     'delete_documents',
     'delete_own_tasks',
     'delete_team_tasks',
+    'disconnect_mail_account',
     'download_documents',
     'edit_draft_journal_entries',
     'edit_own_documents',
@@ -167,6 +175,7 @@ export const ROLE_TEMPLATES: Record<string, { description: string; systemRole: b
     'manage_group_conversations',
     'manage_integrations',
     'manage_leave',
+    'manage_own_mail_drafts',
     'manage_project_members',
     'manage_projects',
     'manage_reconciliations',
@@ -181,6 +190,7 @@ export const ROLE_TEMPLATES: Record<string, { description: string; systemRole: b
     'post_announcements',
     'post_journal_entries',
     'prepare_workpapers',
+    'read_own_mail',
     'reassign_tasks',
     'record_own_attendance',
     'request_leave',
@@ -188,6 +198,7 @@ export const ROLE_TEMPLATES: Record<string, { description: string; systemRole: b
     'review_workpapers',
     'revoke_permissions',
     'send_messages',
+    'send_own_mail',
     'share_attachments',
     'share_documents',
     'submit_journal_entries',
@@ -196,6 +207,7 @@ export const ROLE_TEMPLATES: Record<string, { description: string; systemRole: b
     'upload_documents',
     'use_approved_integrations',
     'use_assistant',
+    'use_mail_assistant',
     'view_audit_logs',
     'view_confidential_documents',
     'view_dashboard',

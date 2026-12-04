@@ -208,7 +208,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, s
       case 'system_health': {
         if (!hasPermission(session, 'manage_integrations') && !hasPermission(session, 'manage_workspace_settings') && !session.isAdmin) return deny(name, ['manage_integrations', 'manage_workspace_settings']);
         const webhooks = getWebhookStatus(); const integrations = getIntegrationStatus();
-        return { tool: name, ok: true, summary: `System health: integrations — Gmail ${(integrations as { gmail?: { connected?: boolean } }).gmail?.connected ? 'connected' : 'not connected'}, Respond.io ${(integrations as { respondIo?: { connected?: boolean } }).respondIo?.connected ? 'connected' : 'not connected'}. ${Array.isArray(webhooks) ? webhooks.filter((w: { configured?: boolean }) => !w.configured).length + ' webhook(s) not configured' : ''}.`, data: { webhooks, integrations }, scope: 'integration configuration' };
+        return { tool: name, ok: true, summary: `System health: integrations — BKM Mail ${integrations.mail.connected ? `${integrations.mail.count} mailbox(es) connected` : 'no mailbox connected'}, Respond.io relay ${integrations.respondIo.connected ? 'configured' : 'not configured'}. ${Array.isArray(webhooks) ? webhooks.filter((w: { configured?: boolean }) => !w.configured).length + ' webhook(s) not configured' : ''}.`, data: { webhooks, integrations }, scope: 'integration configuration' };
       }
       case 'employee_directory': {
         if (!hasPermission(session, 'view_staff_directory') && !hasPermission(session, 'view_user_directory') && !session.isAdmin) return deny(name, ['view_staff_directory']);

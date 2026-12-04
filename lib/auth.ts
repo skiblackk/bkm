@@ -11,7 +11,18 @@ const fullAccess: PermissionId[] = permissionCatalog.map((item) => item.id);
  * legacy-key equivalence.
  */
 export function hasPermission(session: DemoSession, permission: PermissionId): boolean {
-  if (session.isAdmin) return !ADMIN_BYPASS_EXCLUSIONS.includes(permission);
+  if (session.isAdmin) {
+    // An administrator holds the whole catalogue by default, but a key in the
+    // exclusion set is only held when it was granted to that person explicitly.
+    // `session.permissions` already encodes exactly that: getEffectiveAccess
+    // adds role grants and explicit user grants, then adds the admin bypass for
+    // everything *except* the exclusions. So honour an explicit grant here
+    // rather than denying outright — denying outright made an excluded key
+    // impossible to grant to anyone, which is not what "must be granted
+    // explicitly" can mean.
+    if (!ADMIN_BYPASS_EXCLUSIONS.includes(permission)) return true;
+    return grantsSatisfy(new Set(session.permissions), permission);
+  }
   return grantsSatisfy(new Set(session.permissions), permission);
 }
 
