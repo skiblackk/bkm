@@ -1,7 +1,9 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
-const publicPaths = new Set(['/','/login','/auth/callback']);
+// `/privacy` is public on purpose: Google's reviewers must be able to fetch it
+// without an account before the OAuth app can leave Testing mode.
+const publicPaths = new Set(['/','/login','/auth/callback','/privacy','/privacy/']);
 const protectedPrefixes = ['/admin','/clients','/engagements','/tasks','/staff','/quotations','/reports','/assistant','/messages','/portal'];
 
 export async function middleware(request: NextRequest) {

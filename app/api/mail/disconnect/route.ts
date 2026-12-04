@@ -4,6 +4,7 @@ import { isPermissionError } from '@/lib/permissions';
 import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
 import { forgetConnection, getConnection, readRefreshToken, recordMailActivity } from '@/lib/mail/connections';
 import { PROVIDERS, revokeToken } from '@/lib/mail/providers';
+import { forgetCachedToken } from '@/lib/mail/tokens';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -43,6 +44,9 @@ export async function POST(request: Request) {
     if (refreshToken) revokedAtProvider = await revokeToken(connection.provider, refreshToken);
 
     const removed = await forgetConnection(session.staffId, connection.id);
+    // Nothing about the connection should outlive the disconnect, including an
+    // access token sitting in this process's memory.
+    forgetCachedToken(connection.id);
     const label = PROVIDERS[connection.provider].label;
 
     await recordMailActivity({

@@ -55,6 +55,10 @@ export async function GET() {
         lastSyncedAt: connection.lastSyncedAt,
         connectedAt: connection.connectedAt,
         lastError: connection.lastError,
+        // A connection in `error` cannot fetch mail until the employee
+        // reconnects. The UI turns this into a single Reconnect button rather
+        // than showing a mailbox that will fail on the next click.
+        needsReconnect: connection.status === 'error',
       })),
       providers,
       // True only when at least one real, token-bearing connection exists.
