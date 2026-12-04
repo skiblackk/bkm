@@ -112,18 +112,37 @@ function hasAttachment(part: GmailPart | undefined, depth = 0): boolean {
   return (part.parts ?? []).some((child) => hasAttachment(child, depth + 1));
 }
 
+/**
+ * Gmail's snippet arrives with HTML entities intact — "Don&#39;t" — because it is
+ * built from the raw source. Decoding in the provider layer means every consumer
+ * (list, search results, future notifications) gets readable text rather than
+ * each one rediscovering this.
+ */
+export function decodeEntities(text: string): string {
+  return text
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)))
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&#39;/gi, "'");
+}
+
 function toNormalized(message: GmailMessage, folder: MailFolder): NormalizedMessage {
   const labels = message.labelIds ?? [];
   const from = parseAddress(header(message.payload, 'From'));
   return {
     providerMessageId: message.id,
     providerThreadId: message.threadId,
-    subject: header(message.payload, 'Subject'),
-    fromName: from.name,
+    subject: decodeEntities(header(message.payload, 'Subject') ?? ''),
+    fromName: from.name ? decodeEntities(from.name) : null,
     fromAddress: from.address,
     toAddresses: splitAddresses(header(message.payload, 'To')),
     ccAddresses: splitAddresses(header(message.payload, 'Cc')),
-    snippet: message.snippet ?? null,
+    snippet: message.snippet ? decodeEntities(message.snippet) : null,
     labels,
     isUnread: labels.includes('UNREAD'),
     isStarred: labels.includes('STARRED'),
