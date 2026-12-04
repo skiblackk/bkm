@@ -25,6 +25,13 @@ import { PageTitle } from './ui';
  * the API returns nothing, nothing is shown.
  */
 
+/**
+ * Google blocks non-approved accounts on its own page, before returning here,
+ * so the app never gets the chance to explain why. This turns that dead end
+ * into instructions the employee can act on.
+ */
+type Guidance = { title: string; body: string; steps: string[]; after: string };
+
 type ProviderOption = {
   id: 'google' | 'microsoft';
   label: string;
@@ -72,10 +79,11 @@ function ProviderMark({ provider }: { provider: 'google' | 'microsoft' }) {
   );
 }
 
-function Disconnected({ state, onConnect, connecting }: {
+function Disconnected({ state, onConnect, connecting, guidance }: {
   state: MailState;
   onConnect: (provider: 'google' | 'microsoft') => void;
   connecting: string | null;
+  guidance: Guidance | null;
 }) {
   return (
     <div className="space-y-5">
@@ -94,6 +102,22 @@ function Disconnected({ state, onConnect, connecting }: {
             own sign-in page.
           </p>
         </div>
+
+        {guidance && (
+          <div className="mx-auto mt-6 max-w-3xl rounded-lg border border-amber-200 bg-amber-50 p-4 text-left">
+            <p className="text-xs font-bold text-amber-900">{guidance.title}</p>
+            <p className="mt-1 text-[11px] leading-5 text-amber-800">{guidance.body}</p>
+            <ol className="mt-2 space-y-1 text-[11px] leading-5 text-amber-800">
+              {guidance.steps.map((step, index) => (
+                <li key={step} className="flex gap-2">
+                  <span className="font-bold">{index + 1}.</span>
+                  <span>{step}</span>
+                </li>
+              ))}
+            </ol>
+            <p className="mt-2 text-[11px] leading-5 text-amber-800">{guidance.after}</p>
+          </div>
+        )}
 
         <div className="mx-auto mt-7 grid max-w-3xl gap-3 sm:grid-cols-2">
           {state.providers.map((provider) => (
@@ -136,6 +160,7 @@ export default function MailWorkspace() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [connecting, setConnecting] = useState<string | null>(null);
+  const [guidance, setGuidance] = useState<Guidance | null>(null);
   const [folder, setFolder] = useState<Folder>('inbox');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
@@ -154,6 +179,45 @@ export default function MailWorkspace() {
 
   useEffect(() => { void load(); }, [load]);
 
+  // If an attempt was started and the employee is back here with no mailbox,
+  // the provider never sent us a callback. Explain the most likely cause
+  // instead of leaving a button that appears to do nothing.
+  useEffect(() => {
+    if (!state) return;
+    let attempted: string | null = null;
+    try {
+      attempted = window.sessionStorage.getItem('bkm-mail-attempt');
+      window.sessionStorage.removeItem('bkm-mail-attempt');
+    } catch {
+      attempted = null;
+    }
+    if (!attempted) return;
+    const hasConnection = state.connections.some((connection) => connection.status === 'connected');
+    if (hasConnection) return;
+    if (attempted === 'google') {
+      setGuidance({
+        title: 'Google refused the sign-in, before it reached BKM',
+        body:
+          'The Gmail address you used is not on this app\'s list of approved testers, so Google stopped at its own gate. This is a setting in the BKM Google Cloud project, not a problem with your account or with BKM Mail.',
+        steps: [
+          'Open console.cloud.google.com and pick the project bkm-mail.',
+          'Go to APIs & Services, then OAuth consent screen, then Audience (older console: Test users).',
+          'Add the exact Gmail address you want to connect, and save.',
+          'Come back here and press Connect Google Mail again, signing in as that same address.',
+        ],
+        after:
+          'If that address is already listed, check it for a typo, and confirm the app has not been moved out of Testing with the tester list discarded.',
+      });
+    } else {
+      setGuidance({
+        title: 'The sign-in did not complete',
+        body: 'Microsoft returned you here without a mailbox. Check that the redirect URI in the app registration matches this deployment exactly, then try again.',
+        steps: ['Confirm the app registration is single-tenant or multi-tenant as intended.', 'Confirm the client secret has not expired.'],
+        after: 'Nothing was connected, and no credential was stored.',
+      });
+    }
+  }, [state]);
+
   // The OAuth callback redirects back here with a result.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -167,6 +231,16 @@ export default function MailWorkspace() {
   const connect = (provider: 'google' | 'microsoft') => {
     setConnecting(provider);
     setNotice('');
+    setGuidance(null);
+    // Remember that we handed control to the provider. Google can refuse an
+    // account on its own page without ever calling us back, and in that case
+    // the only evidence we get is that the employee returned to this screen
+    // with no connection — so the marker is what lets us explain it.
+    try {
+      window.sessionStorage.setItem('bkm-mail-attempt', provider);
+    } catch {
+      // sessionStorage can be blocked; the guidance is a nicety, not a gate.
+    }
     // A full navigation, not fetch: the provider must show its own consent page.
     window.location.href = `/api/mail/oauth/${provider}/start`;
   };
@@ -239,7 +313,7 @@ export default function MailWorkspace() {
       )}
 
       {active.length === 0 ? (
-        <Disconnected state={state} onConnect={connect} connecting={connecting} />
+        <Disconnected state={state} onConnect={connect} connecting={connecting} guidance={guidance} />
       ) : (
         <div className="grid gap-4 lg:grid-cols-[190px_minmax(0,1fr)]">
           {/* Left navigation */}
