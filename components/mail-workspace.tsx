@@ -54,9 +54,11 @@ type MailConnectionView = {
   lastError: string | null;
   needsReconnect?: boolean;
   refreshTokenExpiresAt?: string | null;
+  mailboxSlot?: 'personal' | 'official';
 };
 
 type MailState = {
+  canConnectOfficial?: boolean;
   connections: MailConnectionView[];
   providers: ProviderOption[];
   connected: boolean;
@@ -233,7 +235,7 @@ export default function MailWorkspace() {
     if (connected || failure) window.history.replaceState({}, '', '/mail');
   }, []);
 
-  const connect = (provider: 'google' | 'microsoft') => {
+  const connect = (provider: 'google' | 'microsoft', slot: 'personal' | 'official' = 'personal') => {
     setConnecting(provider);
     setNotice('');
     setGuidance(null);
@@ -247,7 +249,10 @@ export default function MailWorkspace() {
       // sessionStorage can be blocked; the guidance is a nicety, not a gate.
     }
     // A full navigation, not fetch: the provider must show its own consent page.
-    window.location.href = `/api/mail/oauth/${provider}/start`;
+    // The slot is carried in the query only to reach the start route, which
+    // re-checks it and moves it into an httpOnly cookie. Nothing downstream
+    // trusts this URL.
+    window.location.href = `/api/mail/oauth/${provider}/start${slot === 'official' ? '?slot=official' : ''}`;
   };
 
   const disconnect = async (connection: MailConnectionView) => {
@@ -400,6 +405,36 @@ export default function MailWorkspace() {
           one. Reconnect is offered alongside it: a mailbox that is merely broken
           should not require disconnecting first, and a mailbox that is genuinely
           finished should not require reconnecting to find that out. */}
+      {/* The firm's own inbox. Offered separately from "connect your mailbox"
+          because it is a different kind of thing: not this person's mail, but
+          the firm's, readable by every administrator. Shown only to an
+          administrator; the OAuth start route enforces the same rule, so hiding
+          this button is a courtesy rather than the control. */}
+      {state.canConnectOfficial && !state.connections.some((c) => c.mailboxSlot === 'official') && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-amber-900">Connect the official BKM mailbox</p>
+              <p className="mt-0.5 text-[11px] leading-5 text-amber-800">
+                A shared inbox: every administrator will be able to read it and reply from it. Messages sent from
+                it are recorded against the name of the administrator who sent them.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => connect('google', 'official')}
+                disabled={connecting !== null}
+                className="flex items-center gap-1.5 rounded-md bg-amber-700 px-3 py-2 text-[11px] font-bold text-white hover:bg-amber-800 disabled:opacity-40"
+              >
+                {connecting === 'google' ? <Loader2 size={12} className="animate-spin" /> : <Plug size={12} />}
+                Connect official Gmail
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {active.length > 0 && (
         <div className="space-y-2">
           {active.map((connection) => (
@@ -410,9 +445,18 @@ export default function MailWorkspace() {
               <div className="flex items-center gap-2">
                 <ProviderMark provider={connection.provider} />
                 <div>
-                  <p className="text-[11px] font-bold text-navy">{connection.emailAddress}</p>
+                  <p className="text-[11px] font-bold text-navy">
+                    {connection.emailAddress}
+                    {connection.mailboxSlot === 'official' && (
+                      <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800">
+                        Shared
+                      </span>
+                    )}
+                  </p>
                   <p className="text-[10px] text-slate-400">
-                    Connected {connection.providerLabel} mailbox &middot; only you can read it
+                    {connection.mailboxSlot === 'official'
+                      ? `Official BKM mailbox · every administrator can read this · messages you send are recorded against your name`
+                      : `Connected ${connection.providerLabel} mailbox · only you can read it`}
                   </p>
                 </div>
               </div>

@@ -48,6 +48,21 @@ export async function GET(request: Request, context: { params: Promise<{ provide
       );
     }
 
+    // Which mailbox is being connected. Defaults to the employee's own, so an
+    // existing bookmark or an older link cannot accidentally claim the firm's
+    // shared inbox — claiming it requires asking for it explicitly and holding
+    // the grant checked below.
+    const requestedSlot = (new URL(request.url).searchParams.get('slot') ?? 'personal').toLowerCase();
+    if (!['personal', 'official'].includes(requestedSlot)) {
+      return NextResponse.json({ error: 'Unknown mailbox type.' }, { status: 400 });
+    }
+    if (requestedSlot === 'official' && !session.isAdmin) {
+      return NextResponse.json(
+        { error: 'Only an administrator can connect the firm\'s official mailbox.' },
+        { status: 403 },
+      );
+    }
+
     // Google requires the secret at token time; both providers use PKCE here.
     const credentials = providerCredentials(provider)!;
     const config = PROVIDERS[provider];
@@ -64,8 +79,13 @@ export async function GET(request: Request, context: { params: Promise<{ provide
       path: '/api/mail/oauth',
       maxAge: 10 * 60, // the flow must finish within ten minutes
     };
+    // The slot rides in an httpOnly cookie alongside the CSRF state, not in the
+    // redirect URL. A URL parameter would be editable by anyone who could
+    // intercept the callback, which is the one thing a shared inbox must not
+    // let happen.
     cookieStore.set(`mail_oauth_state_${provider}`, state, cookieOptions);
     cookieStore.set(`mail_oauth_verifier_${provider}`, verifier, cookieOptions);
+    cookieStore.set(`mail_oauth_slot_${provider}`, requestedSlot, cookieOptions);
 
     const authorize = new URL(config.authorizeUrl);
     authorize.searchParams.set('client_id', credentials.clientId);

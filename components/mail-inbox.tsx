@@ -23,9 +23,11 @@ import {
   Inbox,
   Loader2,
   Paperclip,
+  PenLine,
   RefreshCw,
   Search,
   Send,
+  Sparkles,
   Star,
   X,
 } from 'lucide-react';
@@ -112,6 +114,15 @@ export default function MailInbox({
   const [lastSynced, setLastSynced] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The assistant's output for the open message. Kept per-message and cleared
+  // when a different message is opened, so a summary of one email can never be
+  // read as if it belonged to another.
+  const [brief, setBrief] = useState<{ summary: string; requestedAction: string | null; keyFacts: string[]; priority: string; model: string } | null>(null);
+  const [briefBusy, setBriefBusy] = useState(false);
+  const [briefError, setBriefError] = useState('');
+  const [draftGoal, setDraftGoal] = useState('');
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [drafted, setDrafted] = useState<{ subject: string; text: string; recipient: string; model: string } | null>(null);
   const [open, setOpen] = useState<FullMessage | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState('');
@@ -199,12 +210,70 @@ export default function MailInbox({
     }, 350);
   };
 
+  /**
+   * Ask the assistant to summarise the open message.
+   *
+   * Nothing is written by this call — it reads the message through the employee's
+   * own connection and returns text. That is why it needs no confirmation step.
+   */
+  const summarise = async () => {
+    if (!selectedId) return;
+    setBriefBusy(true); setBriefError('');
+    try {
+      const response = await fetch('/api/mail/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'summarise', connectionId, messageId: selectedId }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (response.status === 409 && payload.needsReconnect) { onNeedsReconnect(); return; }
+      if (!response.ok) { setBriefError(payload.error ?? 'The assistant could not summarise this message.'); return; }
+      setBrief(payload.brief);
+    } catch {
+      setBriefError('The assistant could not be reached.');
+    } finally {
+      setBriefBusy(false);
+    }
+  };
+
+  /**
+   * Ask the assistant to draft. The reply is saved into the employee's own
+   * Gmail Drafts — never sent. The button below says so, because a button
+   * labelled "Draft" that silently emails a client would be the worst kind of
+   * mislabelling.
+   */
+  const draftReplyToOpen = async () => {
+    if (!selectedId || !draftGoal.trim()) return;
+    setDraftBusy(true); setBriefError(''); setDrafted(null);
+    try {
+      const response = await fetch('/api/mail/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'draft', connectionId, messageId: selectedId, goal: draftGoal.trim(), kind: 'reply' }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (response.status === 409 && payload.needsReconnect) { onNeedsReconnect(); return; }
+      if (!response.ok) { setBriefError(payload.error ?? 'The assistant could not write a draft.'); return; }
+      setDrafted({ subject: payload.draft.subject, text: payload.draft.text, recipient: payload.recipient ?? '', model: payload.draft.model });
+    } catch {
+      setBriefError('The assistant could not be reached.');
+    } finally {
+      setDraftBusy(false);
+    }
+  };
+
   const openMessage = async (message: MessageBox) => {
     setSelectedId(message.id);
     setOpen(null);
     setOpenError('');
     setOpening(true);
     setReadOnly(false);
+    // A brief belongs to the message it was written about. Carrying it across an
+    // open would show one client's summary above another client's email.
+    setBrief(null);
+    setBriefError('');
+    setDrafted(null);
+    setDraftGoal('');
 
     // Optimistic local read marker: the list should not keep showing bold while
     // the body loads, but the truth still comes from the provider below.
@@ -541,6 +610,102 @@ export default function MailInbox({
 
                   <div className="mt-4 whitespace-pre-wrap break-words border-t border-line pt-4 text-[12px] leading-6 text-slate-700">
                     {open.textBody || <span className="text-slate-400">This message has no readable text body.</span>}
+                  </div>
+
+                  {/* ---- The assistant -------------------------------------
+                      Two abilities, both reversible: explain this message, and
+                      write a reply into your Drafts. It cannot send. The button
+                      says "Save draft", not "Send", because that is what it does,
+                      and the note under it says where the draft goes. */}
+                  <div className="mt-5 rounded-lg border border-line bg-canvas/50 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Sparkles size={12} className="text-navy" />
+                        <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-slate-500">Assistant</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void summarise()}
+                        disabled={briefBusy}
+                        className="flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-700 hover:border-slate-300 disabled:opacity-40"
+                      >
+                        {briefBusy ? <Loader2 size={11} className="animate-spin" /> : <FileText size={11} />}
+                        {briefBusy ? 'Reading…' : brief ? 'Summarise again' : 'Summarise this email'}
+                      </button>
+                    </div>
+
+                    {briefError && (
+                      <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10.5px] leading-4 text-amber-800">
+                        {briefError}
+                      </p>
+                    )}
+
+                    {brief && (
+                      <div className="mt-2.5 rounded-md border border-line bg-white p-2.5">
+                        <div className="flex items-center gap-2">
+                          <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
+                            brief.priority === 'Urgent' ? 'bg-rose-100 text-rose-700'
+                            : brief.priority === 'High' ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-600'}`}>{brief.priority}</span>
+                          <span className="text-[9.5px] text-slate-400">written by {brief.model}</span>
+                        </div>
+                        <p className="mt-1.5 text-[11.5px] leading-5 text-slate-700">{brief.summary}</p>
+                        {brief.requestedAction && (
+                          <p className="mt-1.5 text-[11px] leading-5 text-navy">
+                            <span className="font-bold">Needs from you: </span>{brief.requestedAction}
+                          </p>
+                        )}
+                        {brief.keyFacts.length > 0 && (
+                          <ul className="mt-1.5 space-y-0.5">
+                            {brief.keyFacts.map((fact) => (
+                              <li key={fact} className="text-[10.5px] leading-4 text-slate-500">— {fact}</li>
+                            ))}
+                          </ul>
+                        )}
+                        <p className="mt-2 border-t border-line pt-1.5 text-[9.5px] leading-4 text-slate-400">
+                          Read from the message text only. Check anything you will act on.
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="mt-3 border-t border-line pt-3">
+                      <label className="text-[10px] font-bold uppercase tracking-[0.1em] text-slate-500">
+                        Write a reply
+                      </label>
+                      <textarea
+                        value={draftGoal}
+                        onChange={(event) => setDraftGoal(event.target.value)}
+                        placeholder="What should it say? e.g. ask for the missing bank statements by Friday"
+                        className="mt-1.5 min-h-14 w-full rounded-md border border-line px-2 py-1.5 text-[11px] leading-5 outline-none focus:border-navy/40"
+                      />
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[9.5px] leading-4 text-slate-400">
+                          Saves to your own Gmail <span className="font-semibold">Drafts</span>. Nothing is sent.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void draftReplyToOpen()}
+                          disabled={draftBusy || !draftGoal.trim()}
+                          className="flex items-center gap-1.5 rounded-md bg-navy px-2.5 py-1.5 text-[10px] font-bold text-white disabled:opacity-40"
+                        >
+                          {draftBusy ? <Loader2 size={11} className="animate-spin" /> : <PenLine size={11} />}
+                          {draftBusy ? 'Writing…' : 'Save draft'}
+                        </button>
+                      </div>
+
+                      {drafted && (
+                        <div className="mt-2 rounded-md border border-teal-200 bg-teal-50 p-2.5">
+                          <p className="text-[10px] font-bold text-teal-900">
+                            Saved to your Drafts{drafted.recipient ? ` — addressed to ${drafted.recipient}` : ''}
+                          </p>
+                          <p className="mt-1 text-[10.5px] font-semibold text-teal-900">{drafted.subject}</p>
+                          <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-[10.5px] leading-5 text-teal-800">{drafted.text}</p>
+                          <p className="mt-1.5 text-[9.5px] leading-4 text-teal-700">
+                            Open Gmail to read it properly and send it yourself. This screen cannot send it.
+                          </p>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

@@ -1,0 +1,234 @@
+/**
+ * The mail assistant.
+ *
+ * Three jobs, deliberately separated by what they are allowed to change:
+ *
+ *   1. **Summarise** — reads a message and writes a short brief. Changes nothing.
+ *   2. **Draft** — writes a reply or a proposal into the employee's own Drafts
+ *      folder. Changes something reversible, visible in Gmail, and unsendable
+ *      without a human opening it.
+ *   3. **Never send.** There is no send function in this file, and no route
+ *      exposes one to a model. Sending lives in the mail route, behind an
+ *      explicit request from a signed-in employee, and is recorded against that
+ *      employee's name.
+ *
+ * The distinction is not decoration. An assistant that can both write text and
+ * send it will eventually send something nobody read. Splitting the capability
+ * means the failure mode is a strange draft, not a strange email to a client.
+ */
+
+import { getAiProvider, resolveModel, chatCompletionsUrl } from '@/lib/ai-provider';
+
+export type MailBrief = {
+  /** One sentence an employee can act on. */
+  summary: string;
+  /** What the sender wants, in plain terms. Empty when it is informational. */
+  requestedAction: string | null;
+  /** Dates, amounts, references, deadlines quoted from the message. */
+  keyFacts: string[];
+  /** "Urgent" | "High" | "Normal" | "Low" */
+  priority: 'Urgent' | 'High' | 'Normal' | 'Low';
+  model: string;
+};
+
+export type DraftResult = {
+  subject: string;
+  /** Plain-text body, ready to become a MIME message. */
+  text: string;
+  html: string | null;
+  model: string;
+};
+
+export class AssistantUnavailable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AssistantUnavailable';
+  }
+}
+
+/** Keeps a long thread from consuming the whole context window. */
+function trim(value: string, limit: number): string {
+  const clean = (value ?? '').replace(/\r\n/g, '\n').trim();
+  return clean.length > limit ? `${clean.slice(0, limit)}\n\n[...truncated]` : clean;
+}
+
+/**
+ * One call to the model, returning parsed JSON.
+ *
+ * Every prompt here asks for the same shape of strict JSON and then repairs the
+ * two things models actually get wrong: a fenced code block around the JSON, and
+ * a trailing comma. Anything else throws, because silently accepting malformed
+ * output would put invented text in front of an employee as if it were fact.
+ */
+async function askJson<T>(input: {
+  system: string;
+  user: string;
+  maxTokens?: number;
+}): Promise<{ data: T; model: string }> {
+  const provider = getAiProvider();
+  if (!provider) {
+    throw new AssistantUnavailable(
+      'No AI provider is configured on this deployment, so the assistant cannot run. An administrator needs to set GROQ_API_KEY.',
+    );
+  }
+  const model = await resolveModel(provider);
+  const response = await fetch(chatCompletionsUrl(provider.baseUrl), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.apiKey}` },
+    body: JSON.stringify({
+      model,
+      // Generous: gpt-oss spends part of the budget on hidden reasoning tokens,
+      // and a small cap returns an empty string rather than a short answer.
+      max_completion_tokens: input.maxTokens ?? 1200,
+      messages: [
+        { role: 'system', content: input.system },
+        { role: 'user', content: input.user },
+      ],
+      response_format: { type: 'json_object' },
+    }),
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(`The AI model (${model}) returned HTTP ${response.status}. ${detail.slice(0, 200)}`);
+  }
+
+  const payload = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  const raw = payload.choices?.[0]?.message?.content?.trim();
+  if (!raw) throw new Error('The AI model returned an empty response.');
+
+  const cleaned = raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```$/i, '')
+    .replace(/,\s*([}\]])/g, '$1')
+    .trim();
+
+  let parsed: T;
+  try {
+    parsed = JSON.parse(cleaned) as T;
+  } catch {
+    throw new Error('The AI model returned a response that could not be read as JSON. Try again.');
+  }
+  return { data: parsed, model };
+}
+
+/**
+ * Summarises one message.
+ *
+ * The instruction that matters most is the one forbidding inference: a summary
+ * that invents a deadline is worse than no summary, because the employee will
+ * act on it. Every field is required to come from the text.
+ */
+export async function summariseMessage(input: {
+  subject: string | null;
+  fromName: string | null;
+  fromAddress: string | null;
+  receivedAt: string | null;
+  body: string;
+}): Promise<MailBrief> {
+  const { data, model } = await askJson<Omit<MailBrief, 'model'>>({
+    system: [
+      'You summarise business email for a Kenyan audit and advisory firm.',
+      'Answer from the message text ONLY. If a detail is not written in the message, do not state it.',
+      'Never invent dates, amounts, names, reference numbers or deadlines.',
+      'Return JSON only, with exactly these keys: summary (string, one sentence, max 30 words),',
+      'requestedAction (string or null — what the sender wants the reader to do, or null if informational),',
+      'keyFacts (array of strings, max 5 — dates, amounts, references, deadlines quoted from the message;',
+      'empty array if there are none), priority (one of "Urgent", "High", "Normal", "Low").',
+      'Priority reflects what the message actually says and its deadline, not the sender\'s tone.',
+      'Write plainly. No markdown, no asterisks, no bullet characters.',
+    ].join(' '),
+    user: [
+      `From: ${input.fromName ?? ''} <${input.fromAddress ?? 'unknown'}>`,
+      `Subject: ${input.subject ?? '(no subject)'}`,
+      `Received: ${input.receivedAt ?? 'unknown'}`,
+      '',
+      trim(input.body, 6000),
+    ].join('\n'),
+    maxTokens: 900,
+  });
+
+  return {
+    summary: String(data.summary ?? '').trim() || 'No summary could be produced for this message.',
+    requestedAction: data.requestedAction ? String(data.requestedAction).trim() : null,
+    keyFacts: Array.isArray(data.keyFacts) ? data.keyFacts.map(String).slice(0, 5) : [],
+    priority: (['Urgent', 'High', 'Normal', 'Low'] as const).includes(data.priority) ? data.priority : 'Normal',
+    model,
+  };
+}
+
+/**
+ * Writes a reply or proposal.
+ *
+ * Given the thread, a goal, and the firm's voice. The output is text for a
+ * draft — never addressed to a real recipient by this function, and never sent.
+ */
+export async function draftReply(input: {
+  /** The thread being answered, oldest first, already trimmed. */
+  thread: Array<{ from: string; to: string; subject: string | null; date: string | null; body: string }>;
+  /** What the employee wants the message to achieve. */
+  goal: string;
+  /** "reply" continues a thread; "proposal" writes a fresh outbound document. */
+  kind: 'reply' | 'proposal';
+  senderName: string;
+  senderRole: string;
+}): Promise<DraftResult> {
+  const threadText = input.thread
+    .slice(-6)
+    .map((entry) =>
+      [
+        `--- ${entry.date ?? ''} ---`,
+        `From: ${entry.from}`,
+        `To: ${entry.to}`,
+        `Subject: ${entry.subject ?? '(no subject)'}`,
+        '',
+        trim(entry.body, 2500),
+      ].join('\n'),
+    )
+    .join('\n\n');
+
+  const { data, model } = await askJson<{ subject: string; body: string }>({
+    system: [
+      `You draft email for ${input.senderName} (${input.senderRole}) at BenKim Associates,`,
+      'an audit, tax and advisory firm in Nairobi, Kenya.',
+      'Write in British English, in a plain professional register: courteous, direct, no flattery, no filler.',
+      'Do not invent facts, figures, dates, fees, references or commitments. If the goal needs a fact that is',
+      'not in the thread, refer to it as something to be confirmed rather than making one up.',
+      'Use a greeting and a sign-off. Address the recipient by the name in the thread if one appears.',
+      'Return JSON only with keys: subject (string) and body (string, plain text with real line breaks,',
+      'no markdown, no asterisks, no bullet characters).',
+      input.kind === 'proposal'
+        ? 'This is a proposal or a new outbound message, not a reply. Make the subject fit a fresh message.'
+        : 'This is a reply within an existing thread.',
+    ].join(' '),
+    user: [
+      `The employee wants this message to: ${input.goal}`,
+      '',
+      'The thread so far:',
+      threadText || '(this is a new message with no prior thread)',
+    ].join('\n'),
+    maxTokens: 1600,
+  });
+
+  const text = String(data.body ?? '').trim();
+  if (!text) throw new Error('The AI model returned an empty draft.');
+
+  // A plain-text body is the deliverable. HTML is generated from it by escaping
+  // and keeping line breaks, so the two parts can never disagree — no second
+  // model call, no chance of the HTML saying something the text does not.
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#1f2937">${text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .split(/\n{2,}/)
+    .map((paragraph) => `<p style="margin:0 0 12px">${paragraph.replace(/\n/g, '<br />')}</p>`)
+    .join('')}</div>`;
+
+  return {
+    subject: String(data.subject ?? input.thread[input.thread.length - 1]?.subject ?? 'Message from BKM').trim(),
+    text,
+    html,
+    model,
+  };
+}

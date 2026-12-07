@@ -170,11 +170,23 @@ export function gmailFolderQuery(folder: MailFolder, search?: string): { labelId
   return config;
 }
 
-async function gmailFetch<T>(url: string, accessToken: string): Promise<T> {
+async function gmailFetch<T>(
+  url: string,
+  accessToken: string,
+  init?: { method?: 'GET' | 'POST' | 'DELETE'; body?: string },
+): Promise<T> {
   const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+    method: init?.method ?? 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: init?.body,
     cache: 'no-store',
   });
+  // 204 has no body; DELETE returns one and JSON.parse would throw on it.
+  if (response.status === 204) return undefined as T;
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = (payload as { error?: { message?: string } }).error?.message ?? `Gmail returned ${response.status}.`;
@@ -373,4 +385,171 @@ export async function modifyMessage(input: {
     throw new MailProviderError(message, response.status, response.status === 401 ? 'unauthorized' : 'provider_error');
   }
   return { labels: ((payload as { labelIds?: string[] }).labelIds ?? []) };
+}
+
+/* ------------------------------------------------------------------------- *
+ * Writing mail.
+ *
+ * Everything above this line only reads. Until now the module could list a
+ * mailbox, open a message and change a label — which is why the interface had
+ * "Sent" and "Drafts" folders that could never contain anything BKM produced.
+ *
+ * The three functions below are the smallest set that makes an email feature
+ * real: build a MIME message, save it as a draft, send it. They are kept
+ * deliberately separate so the assistant can draft without ever holding the
+ * ability to send: an approval step that calls sendMessage cannot be bypassed
+ * by a model, because the model is never given that function.
+ * ------------------------------------------------------------------------- */
+
+export type OutgoingMail = {
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  /** Plain text. Always required — it is what proves the message is readable. */
+  text: string;
+  /** Optional HTML part; when present the message goes out as multipart/alternative. */
+  html?: string | null;
+  /** RFC 5322 Message-ID being replied to, so the provider threads it. */
+  inReplyTo?: string | null;
+  references?: string | null;
+};
+
+/** A header value may not contain a newline: that is how header injection works. */
+function cleanHeader(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+export function validAddress(value: string): boolean {
+  // Deliberately strict enough to reject "a@b" and "name <broken>", loose enough
+  // not to argue with valid addresses. The provider re-validates regardless.
+  return /^[^\s@<>;,]+@[^\s@<>;,.]+\.[^\s@<>;,]{2,}$/.test(value.trim());
+}
+
+/** Base64url without padding, which is what the Gmail API requires for `raw`. */
+function base64url(input: string): string {
+  return Buffer.from(input, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Builds an RFC 5322 message.
+ *
+ * Written by hand rather than pulled from a library because the required subset
+ * is small and every dependency here runs inside a serverless function: text and
+ * HTML alternatives, and headers that cannot be injected into.
+ */
+export function buildMimeMessage(input: OutgoingMail, from: { name: string | null; address: string }): string {
+  const boundary = `bkm_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  const lines: string[] = [];
+
+  lines.push(`From: ${from.name ? `"${cleanHeader(from.name)}" ` : ''}${cleanHeader(from.address)}`);
+  lines.push(`To: ${input.to.map(cleanHeader).join(', ')}`);
+  if (input.cc?.length) lines.push(`Cc: ${input.cc.map(cleanHeader).join(', ')}`);
+  if (input.bcc?.length) lines.push(`Bcc: ${input.bcc.map(cleanHeader).join(', ')}`);
+  lines.push(`Subject: ${cleanHeader(input.subject)}`);
+  lines.push(`Date: ${new Date().toUTCString()}`);
+  lines.push('MIME-Version: 1.0');
+  if (input.inReplyTo) lines.push(`In-Reply-To: ${cleanHeader(input.inReplyTo)}`);
+  if (input.references) lines.push(`References: ${cleanHeader(input.references)}`);
+
+  if (input.html) {
+    lines.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+    lines.push('');
+    lines.push(`--${boundary}`);
+    lines.push('Content-Type: text/plain; charset="UTF-8"');
+    lines.push('Content-Transfer-Encoding: base64');
+    lines.push('');
+    lines.push(Buffer.from(input.text, 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n'));
+    lines.push(`--${boundary}`);
+    lines.push('Content-Type: text/html; charset="UTF-8"');
+    lines.push('Content-Transfer-Encoding: base64');
+    lines.push('');
+    lines.push(Buffer.from(input.html, 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n'));
+    lines.push(`--${boundary}--`);
+  } else {
+    lines.push('Content-Type: text/plain; charset="UTF-8"');
+    lines.push('Content-Transfer-Encoding: base64');
+    lines.push('');
+    lines.push(Buffer.from(input.text, 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n'));
+  }
+
+  return lines.join('\r\n');
+}
+
+/**
+ * Saves a draft in the employee's own Drafts folder.
+ *
+ * This is the only write an automated assistant is permitted to make. A draft is
+ * reversible, visible in Gmail itself, and cannot reach a client until a human
+ * opens it and presses send in their own mail client.
+ */
+export async function createDraft(input: {
+  provider: 'google' | 'microsoft';
+  accessToken: string;
+  from: { name: string | null; address: string };
+  message: OutgoingMail;
+}): Promise<{ draftId: string; messageId: string; threadId: string | null }> {
+  if (input.provider !== 'google') {
+    throw new MailProviderError('Microsoft 365 drafting is not implemented yet.', 501, 'not_implemented');
+  }
+  if (!input.message.to.length || !input.message.to.every(validAddress)) {
+    throw new MailProviderError('A draft needs at least one valid recipient address.', 400, 'invalid_recipient');
+  }
+  const raw = base64url(buildMimeMessage(input.message, input.from));
+  const created = await gmailFetch<{ id: string; message?: { id: string; threadId?: string } }>(
+    `${GMAIL}/drafts`,
+    input.accessToken,
+    { method: 'POST', body: JSON.stringify({ message: { raw } }) },
+  );
+  return {
+    draftId: created.id,
+    messageId: created.message?.id ?? created.id,
+    threadId: created.message?.threadId ?? null,
+  };
+}
+
+/**
+ * Sends a message.
+ *
+ * Never called by the assistant. The assistant produces text; this function is
+ * only reachable from a route that demanded a human decision first, and it
+ * records who that human was.
+ */
+export async function sendMessage(input: {
+  provider: 'google' | 'microsoft';
+  accessToken: string;
+  from: { name: string | null; address: string };
+  message: OutgoingMail;
+}): Promise<{ messageId: string; threadId: string | null; labels: string[] }> {
+  if (input.provider !== 'google') {
+    throw new MailProviderError('Microsoft 365 sending is not implemented yet.', 501, 'not_implemented');
+  }
+  if (!input.message.to.length || !input.message.to.every(validAddress)) {
+    throw new MailProviderError('A message needs at least one valid recipient address.', 400, 'invalid_recipient');
+  }
+  if (!input.message.subject.trim()) {
+    throw new MailProviderError('A message needs a subject.', 400, 'invalid_subject');
+  }
+  if (!input.message.text.trim()) {
+    // An empty body is almost always a bug in the caller, and a client cannot
+    // reply to it. Refuse rather than send something embarrassing.
+    throw new MailProviderError('A message needs a body.', 400, 'empty_body');
+  }
+  const raw = base64url(buildMimeMessage(input.message, input.from));
+  const sent = await gmailFetch<{ id: string; threadId?: string; labelIds?: string[] }>(
+    `${GMAIL}/messages/send`,
+    input.accessToken,
+    { method: 'POST', body: JSON.stringify({ raw }) },
+  );
+  return { messageId: sent.id, threadId: sent.threadId ?? null, labels: sent.labelIds ?? [] };
+}
+
+/** Deletes a draft, used when an employee discards one the assistant proposed. */
+export async function deleteDraft(input: {
+  provider: 'google' | 'microsoft';
+  accessToken: string;
+  draftId: string;
+}): Promise<void> {
+  if (input.provider !== 'google') return;
+  await gmailFetch<void>(`${GMAIL}/drafts/${encodeURIComponent(input.draftId)}`, input.accessToken, { method: 'DELETE' });
 }

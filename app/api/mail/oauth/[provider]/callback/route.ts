@@ -84,10 +84,25 @@ export async function GET(request: Request, context: { params: Promise<{ provide
       );
     }
 
+    // Which slot this connection is for, read from the cookie set at the start
+    // of the flow. Never from the callback URL: that is attacker-editable.
+    const slot = cookieStore.get(`mail_oauth_slot_${provider}`)?.value === 'official' ? 'official' : 'personal';
+    cookieStore.delete(`mail_oauth_slot_${provider}`);
+
     // OAuth proves the employee controls this account, not that the account is
     // theirs. Refuse before anything is written: no credential is sealed, no
     // connection row is created, and the attempt is recorded as denied.
-    const allowed = await canAttachAddress(session.staffId, profile.email);
+    //
+    // The official slot is the exception, and it is not a hole: the address is
+    // by definition not the connecting admin's own, so the identity rule cannot
+    // apply. What replaces it is a different check — the admin must hold an
+    // explicit grant (checked when the flow started) and the connection is
+    // recorded as shared from the first write, so every message read through it
+    // is attributable to the firm rather than to one person.
+    const allowed = slot === 'official' ? session.isAdmin : await canAttachAddress(session.staffId, profile.email);
+    if (slot === 'official' && !session.isAdmin) {
+      return fail('identity', 'Only an administrator can connect the firm mailbox.');
+    }
     if (!allowed) {
       await recordMailActivity({
         profileId: session.staffId,
@@ -113,6 +128,7 @@ export async function GET(request: Request, context: { params: Promise<{ provide
       // Google reports this only when the token has a deadline. Recording it is
       // what lets the employee be warned on day 5 instead of discovering on day
       // 8 that their mail stopped. See the note in lib/mail/providers.ts.
+      mailboxSlot: slot,
       refreshTokenExpiresAt: tokens.refresh_token_expires_in
         ? new Date(Date.now() + tokens.refresh_token_expires_in * 1000).toISOString()
         : null,

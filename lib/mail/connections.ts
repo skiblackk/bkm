@@ -36,6 +36,13 @@ export type MailConnection = {
   connectedAt: string;
   /** Null when the credential has no time limit. */
   refreshTokenExpiresAt: string | null;
+  /**
+   * 'personal' is the employee's own mailbox, isolated to them. 'official' is
+   * the firm's shared inbox, readable by every granted administrator. These are
+   * never merged: a shared message has, by definition, been seen by colleagues,
+   * and presenting it as private would be a lie the interface cannot take back.
+   */
+  mailboxSlot: 'personal' | 'official';
 };
 
 /** Thrown when the deployment has no encryption key configured. */
@@ -117,6 +124,7 @@ type ConnectionRow = {
   last_synced_at: string | null;
   connected_at: string;
   refresh_token_expires_at: string | null;
+  mailbox_slot: string;
 };
 
 function toConnection(row: ConnectionRow): MailConnection {
@@ -132,10 +140,11 @@ function toConnection(row: ConnectionRow): MailConnection {
     lastSyncedAt: row.last_synced_at,
     connectedAt: row.connected_at,
     refreshTokenExpiresAt: (row.refresh_token_expires_at as string | null) ?? null,
+    mailboxSlot: (row.mailbox_slot as 'personal' | 'official') ?? 'personal',
   };
 }
 
-const COLUMNS = 'id, profile_id, provider, email_address, provider_account_id, status, granted_scopes, last_error, last_synced_at, connected_at, refresh_token_expires_at';
+const COLUMNS = 'id, profile_id, provider, email_address, provider_account_id, status, granted_scopes, last_error, last_synced_at, connected_at, refresh_token_expires_at, mailbox_slot';
 
 
 /**
@@ -162,25 +171,75 @@ export async function canAttachAddress(profileId: string, emailAddress: string):
   return data === true;
 }
 
-/** A person's own connections. Service key + explicit profile filter. */
+/**
+ * The mailboxes one person may see.
+ *
+ * Two sources, and the distinction is the whole design:
+ *
+ *   * Their **own** connections, filtered by profile id. This is the promise
+ *     "only you can read it", and it is enforced here rather than in the UI.
+ *   * The **official** connection, but only when that person holds an explicit
+ *     grant. Not "when they are an admin": admin is a role that can change for
+ *     reasons unrelated to mail, and the firm's inbox should not widen silently
+ *     when someone is made an administrator.
+ *
+ * Nothing else is returned. There is no query here that can reach another
+ * employee's personal mailbox, which is the failure this function exists to make
+ * impossible rather than unlikely.
+ */
 export async function listConnections(profileId: string): Promise<MailConnection[]> {
-  const { data, error } = await db()
-    .from('mail_connections')
-    .select(COLUMNS)
-    .eq('profile_id', profileId)
-    .order('connected_at', { ascending: false });
+  const client = db();
+  const [{ data: own, error }, { data: canReadOfficial }] = await Promise.all([
+    client.from('mail_connections').select(COLUMNS).eq('profile_id', profileId).order('connected_at', { ascending: false }),
+    client.rpc('bkm_has_official_mail', { p_profile_id: profileId }),
+  ]);
   if (error) throw new Error(`Mail connections could not be read: ${error.message}`);
-  return (data ?? []).map((row: ConnectionRow) => toConnection(row));
+
+  const rows = (own ?? []).map((row: ConnectionRow) => toConnection(row));
+
+  if (canReadOfficial === true && !rows.some((connection) => connection.mailboxSlot === 'official')) {
+    const { data: official } = await client
+      .from('mail_connections')
+      .select(COLUMNS)
+      .eq('mailbox_slot', 'official')
+      .order('connected_at', { ascending: false })
+      .limit(1);
+    for (const row of official ?? []) rows.push(toConnection(row as ConnectionRow));
+  }
+
+  // Own mailbox first: it is the one the screen is usually about.
+  return rows.sort((a, b) => (a.mailboxSlot === b.mailboxSlot ? 0 : a.mailboxSlot === 'personal' ? -1 : 1));
 }
 
+/**
+ * Resolves a connection the caller is allowed to act on.
+ *
+ * Kept as one function rather than two so that every route — read, label, draft,
+ * send — performs the same check. When the shared slot was added, the risk was
+ * not that the check would be wrong, but that a new route would forget it.
+ */
 export async function getConnection(profileId: string, connectionId: string): Promise<MailConnection | null> {
-  const { data } = await db()
+  const own = await db()
     .from('mail_connections')
     .select(COLUMNS)
     .eq('id', connectionId)
     .eq('profile_id', profileId)
     .maybeSingle();
-  return data ? toConnection(data as ConnectionRow) : null;
+  if (own.data) return toConnection(own.data as ConnectionRow);
+
+  // Not theirs. The only other case that may resolve is the firm's shared inbox,
+  // and only for a granted profile. A connection id belonging to a colleague
+  // still resolves to nothing, because the slot filter excludes it.
+  const shared = await db()
+    .from('mail_connections')
+    .select(COLUMNS)
+    .eq('id', connectionId)
+    .eq('mailbox_slot', 'official')
+    .maybeSingle();
+  if (!shared.data) return null;
+
+  const { data: allowed } = await db().rpc('bkm_has_official_mail', { p_profile_id: profileId });
+  return allowed === true ? toConnection(shared.data as ConnectionRow) : null;
 }
 
 export type NewConnection = {
@@ -197,6 +256,8 @@ export type NewConnection = {
    * told us instead of discovering it when the mailbox stops.
    */
   refreshTokenExpiresAt?: string | null;
+  /** Defaults to 'personal' when absent, which is the safe direction. */
+  mailboxSlot?: 'personal' | 'official';
 };
 
 /**
@@ -225,6 +286,7 @@ export async function saveConnection(input: NewConnection): Promise<MailConnecti
         // token with no expiry, and leaving the old countdown in place would
         // nag about a problem that no longer exists.
         refresh_token_expires_at: input.refreshTokenExpiresAt ?? null,
+        mailbox_slot: input.mailboxSlot ?? 'personal',
       },
       { onConflict: 'provider,provider_account_id' },
     )

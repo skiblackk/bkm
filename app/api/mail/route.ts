@@ -45,11 +45,20 @@ export async function GET() {
     }));
 
     return NextResponse.json({
+      // Whether this person may connect the firm's shared inbox. Sent so the
+      // button appears only when the server would allow it — the button is a
+      // convenience, the check in the OAuth route is the control.
+      canConnectOfficial: session.isAdmin,
       connections: connections.map((connection) => ({
         id: connection.id,
         provider: connection.provider,
         providerLabel: PROVIDERS[connection.provider].label,
         emailAddress: connection.emailAddress,
+        // Sent so the screen can label the firm inbox as shared. A screen that
+        // showed a shared mailbox with the same "only you can read it" line as a
+        // personal one would be telling the employee something false about who
+        // can see what they are reading.
+        mailboxSlot: connection.mailboxSlot,
         status: connection.status,
         grantedScopes: connection.grantedScopes,
         lastSyncedAt: connection.lastSyncedAt,
