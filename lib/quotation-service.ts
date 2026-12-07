@@ -209,11 +209,17 @@ function siteOrigin(request?: Request) {
     const proto = request.headers.get('x-forwarded-proto') ?? 'https';
     if (host) return `${proto}://${host}`;
   }
-  return 'https://bkm-livid.vercel.app';
+  // No hardcoded fallback. A retired hostname baked into code is worse than no
+  // link at all: it produces URLs that look right and go nowhere, and nobody
+  // notices. An empty origin means "cannot build a link", which the UI can say
+  // out loud — and throwing here would take down the whole quotations list for
+  // the sake of one field.
+  return '';
 }
 
 export function shareLink(token: string, request?: Request) {
-  return `${siteOrigin(request)}/quote/${token}`;
+  const origin = siteOrigin(request);
+  return origin ? `${origin}/quote/${token}` : '';
 }
 
 const statusTimestamp = (row: Record<string, unknown>) => {

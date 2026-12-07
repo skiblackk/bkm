@@ -23,7 +23,9 @@ function escapeHtml(value: string) {
 
 /** A quiet, branded shell — the same navy/gold as the workspace, no images. */
 export function emailShell(input: { title: string; body: string; linkPath?: string | null; baseUrl?: string }) {
-  const base = input.baseUrl || process.env.BKM_PUBLIC_URL || process.env.NEXT_PUBLIC_SITE_URL || 'https://bkm-livid.vercel.app';
+  // Never default to a hostname: an email that points at a retired deployment
+  // is worse than one with no link at all, because nobody notices it is broken.
+  const base = input.baseUrl || process.env.BKM_PUBLIC_URL || process.env.NEXT_PUBLIC_SITE_URL || '';
   const link = input.linkPath ? `${base.replace(/\/$/, '')}${input.linkPath.startsWith('/') ? '' : '/'}${input.linkPath}` : base;
   return `<!doctype html><html><body style="margin:0;background:#f6f5f1;padding:32px 16px;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#0f1c3f">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">

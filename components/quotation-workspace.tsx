@@ -525,7 +525,7 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
                 <button onClick={() => setPanel(panel === 'whatsapp' ? 'none' : 'whatsapp')} disabled={selected.status === 'Draft'} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy hover:border-gold disabled:opacity-40">
                   <MessageCircle size={13} /> WhatsApp
                 </button>
-                <button onClick={() => { void navigator.clipboard.writeText(selected.shareUrl); setNotice({ tone: 'ok', text: 'Client link copied. Opening it marks the quotation Viewed.' }); }} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy hover:border-gold">
+                <button onClick={() => { if (!selected.shareUrl) { setNotice({ tone: 'warn', text: 'This deployment has no public URL configured, so a client link cannot be built yet.' }); return; } void navigator.clipboard.writeText(selected.shareUrl); setNotice({ tone: 'ok', text: 'Client link copied. Opening it marks the quotation Viewed.' }); }} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy hover:border-gold">
                   <Copy size={13} /> Link
                 </button>
                 {(selected.status === 'Sent' || selected.status === 'Viewed') ? (
