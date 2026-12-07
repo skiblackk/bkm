@@ -131,6 +131,16 @@ export type TokenResponse = {
   scope: string;
   token_type: string;
   id_token?: string;
+  /**
+   * Google-only. Present when the refresh token has a limited life, which it
+   * does whenever the OAuth app is still in "Testing" publishing status: Google
+   * then expires every Gmail refresh token after seven days. The field is
+   * absent (or 0) for a token with no time limit.
+   *
+   * We read it rather than assume, because the difference is the difference
+   * between a mailbox that works and one that silently dies next Tuesday.
+   */
+  refresh_token_expires_in?: number;
 };
 
 /**

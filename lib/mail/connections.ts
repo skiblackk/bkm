@@ -34,6 +34,8 @@ export type MailConnection = {
   lastError: string | null;
   lastSyncedAt: string | null;
   connectedAt: string;
+  /** Null when the credential has no time limit. */
+  refreshTokenExpiresAt: string | null;
 };
 
 /** Thrown when the deployment has no encryption key configured. */
@@ -114,6 +116,7 @@ type ConnectionRow = {
   last_error: string | null;
   last_synced_at: string | null;
   connected_at: string;
+  refresh_token_expires_at: string | null;
 };
 
 function toConnection(row: ConnectionRow): MailConnection {
@@ -128,10 +131,11 @@ function toConnection(row: ConnectionRow): MailConnection {
     lastError: row.last_error,
     lastSyncedAt: row.last_synced_at,
     connectedAt: row.connected_at,
+    refreshTokenExpiresAt: (row.refresh_token_expires_at as string | null) ?? null,
   };
 }
 
-const COLUMNS = 'id, profile_id, provider, email_address, provider_account_id, status, granted_scopes, last_error, last_synced_at, connected_at';
+const COLUMNS = 'id, profile_id, provider, email_address, provider_account_id, status, granted_scopes, last_error, last_synced_at, connected_at, refresh_token_expires_at';
 
 
 /**
@@ -186,6 +190,13 @@ export type NewConnection = {
   providerAccountId: string;
   grantedScopes: string[];
   refreshToken: string;
+  /**
+   * When the provider will kill this refresh token, or null for no time limit.
+   * Google sets a seven-day limit whenever its OAuth app is still in Testing
+   * publishing status, and says so in the token response — so we record what it
+   * told us instead of discovering it when the mailbox stops.
+   */
+  refreshTokenExpiresAt?: string | null;
 };
 
 /**
@@ -210,6 +221,10 @@ export async function saveConnection(input: NewConnection): Promise<MailConnecti
         status: 'connected',
         granted_scopes: input.grantedScopes,
         last_error: null,
+        // Cleared on every connect: a reconnect under a published app issues a
+        // token with no expiry, and leaving the old countdown in place would
+        // nag about a problem that no longer exists.
+        refresh_token_expires_at: input.refreshTokenExpiresAt ?? null,
       },
       { onConflict: 'provider,provider_account_id' },
     )

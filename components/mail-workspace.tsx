@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Archive, CheckCircle2, ChevronLeft, FileText, Inbox, Loader2, Mail,
+  AlertTriangle, Archive, CheckCircle2, ChevronLeft, Clock, FileText, Inbox, Loader2, Mail,
   PenLine, Plug, RefreshCw, Search, Send, ShieldCheck, Star, Trash2, Unplug,
 } from 'lucide-react';
 import { PageTitle } from './ui';
@@ -53,6 +53,7 @@ type MailConnectionView = {
   connectedAt: string;
   lastError: string | null;
   needsReconnect?: boolean;
+  refreshTokenExpiresAt?: string | null;
 };
 
 type MailState = {
@@ -315,6 +316,51 @@ export default function MailWorkspace() {
           <AlertTriangle size={14} className="mt-0.5 shrink-0" /> <span>{error}</span>
         </div>
       )}
+
+      {/* The credential is on a countdown but still works. This is the whole
+          reason the expiry is recorded: Google caps these at seven days while
+          the OAuth app is unpublished, and without this the first sign of
+          trouble is mail silently stopping. Warning while it still works turns
+          a fault into a reminder. Suppressed in the last day, where the
+          reconnect-required banner below takes over. */}
+      {state.connections
+        .filter((connection) => {
+          if (!connection.refreshTokenExpiresAt || connection.needsReconnect) return false;
+          const ms = new Date(connection.refreshTokenExpiresAt).getTime() - Date.now();
+          return ms > 0 && ms < 3 * 24 * 60 * 60 * 1000;
+        })
+        .map((connection) => {
+          const hours = Math.max(1, Math.round((new Date(connection.refreshTokenExpiresAt as string).getTime() - Date.now()) / 3600000));
+          return (
+            <div
+              key={`expiring-${connection.id}`}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3"
+            >
+              <div className="flex items-start gap-2">
+                <Clock size={14} className="mt-0.5 shrink-0 text-amber-700" />
+                <div>
+                  <p className="text-xs font-semibold text-amber-900">
+                    {connection.emailAddress} will need reconnecting in about {hours} hour{hours === 1 ? '' : 's'}
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-5 text-amber-800">
+                    The provider issued this connection a short-lived permission. Reconnecting now renews it; once
+                    it lapses the mailbox stops syncing until you do. If this keeps happening, the BKM Google app
+                    has not been published yet.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => connect(connection.provider)}
+                disabled={connecting !== null || busy !== null}
+                className="flex items-center gap-2 rounded-md bg-navy px-3 py-2 text-[11px] font-bold text-white hover:opacity-90 disabled:opacity-40"
+              >
+                {connecting === connection.provider ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                Renew now
+              </button>
+            </div>
+          );
+        })}
 
       {/* A mailbox whose token stopped working gets one action, not a broken
           inbox. Reconnecting is the only fix and it takes two clicks. */}

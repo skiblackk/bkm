@@ -55,6 +55,11 @@ export async function GET() {
         lastSyncedAt: connection.lastSyncedAt,
         connectedAt: connection.connectedAt,
         lastError: connection.lastError,
+        // Sent so the screen can warn days before the credential lapses. Google
+        // puts a seven-day life on these tokens while its OAuth app is in
+        // Testing status, and that is invisible to the employee until the mail
+        // stops arriving.
+        refreshTokenExpiresAt: connection.refreshTokenExpiresAt,
         // A connection in `error` cannot fetch mail until the employee
         // reconnects. The UI turns this into a single Reconnect button rather
         // than showing a mailbox that will fail on the next click.

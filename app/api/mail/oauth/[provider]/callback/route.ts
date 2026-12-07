@@ -110,6 +110,12 @@ export async function GET(request: Request, context: { params: Promise<{ provide
       providerAccountId: profile.accountId,
       grantedScopes: (tokens.scope ?? '').split(/[\s,]+/).filter(Boolean),
       refreshToken: tokens.refresh_token,
+      // Google reports this only when the token has a deadline. Recording it is
+      // what lets the employee be warned on day 5 instead of discovering on day
+      // 8 that their mail stopped. See the note in lib/mail/providers.ts.
+      refreshTokenExpiresAt: tokens.refresh_token_expires_in
+        ? new Date(Date.now() + tokens.refresh_token_expires_in * 1000).toISOString()
+        : null,
     });
 
     await recordMailActivity({
