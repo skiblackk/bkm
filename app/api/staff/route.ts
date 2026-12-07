@@ -36,19 +36,24 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Permission required: view_staff_activity.' }, { status: 403 });
   }
 
-  const [activity, staffSession, sessions] = await Promise.all([
+  // `currentStaffSession` used to be fetched here and again below, and the first
+  // result was never read: the response uses `current`. This endpoint is polled
+  // every 30 seconds by the activity board, so that was three round-trips where
+  // two are needed, on the single hottest read path in the app.
+  //
+  // `currentDay` and `lockedAt` are independent of the session fetch, so they
+  // are issued together rather than one after the other.
+  const recipientsPromise = canSeeTeam && hasPermission(session, 'broadcast_whatsapp')
+    ? listWhatsAppRecipients().catch(() => [] as Awaited<ReturnType<typeof listWhatsAppRecipients>>)
+    : Promise.resolve([] as Awaited<ReturnType<typeof listWhatsAppRecipients>>);
+
+  const [activity, sessions, current, lockedAt, today, recipients] = await Promise.all([
     readActivity(scope === 'team' && canSeeTeam ? { limit: 60 } : { actorId: session.account, limit: 30 }).catch(() => []),
-    currentStaffSession(session).catch(() => null),
     canSeeTeam ? listStaffSessions().catch(() => ({ sessions: [], summary: { onDuty: 0, online: 0, signedOutToday: 0 } })) : Promise.resolve(null),
-  ]);
-
-  const recipients = canSeeTeam && hasPermission(session, 'broadcast_whatsapp')
-    ? await listWhatsAppRecipients().catch(() => [])
-    : [];
-
-  const [current, lockedAt] = await Promise.all([
     currentStaffSession(session).catch(() => null),
     sessionLockState(session).catch(() => null),
+    currentDay(session).catch(() => null),
+    recipientsPromise,
   ]);
 
   return NextResponse.json({
@@ -60,7 +65,7 @@ export async function GET(request: Request) {
     sessionLocked: Boolean(lockedAt),
     lockedAt,
     staffSession: current,
-    today: await currentDay(session).catch(() => null),
+    today,
     sessions,
     recipients,
   });

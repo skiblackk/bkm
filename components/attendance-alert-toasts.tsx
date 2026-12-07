@@ -2,6 +2,7 @@
 
 import { AlertTriangle, BellRing, CheckCircle2, Clock3, Loader2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useVisibleInterval } from '@/components/use-visible-interval';
 
 /**
  * Pop-up attendance alerts for the administrator.
@@ -29,7 +30,7 @@ type Notification = {
 
 const SEEN_KEY = 'bkm-attendance-toast-seen';
 const MAX_TOASTS = 3;
-const POLL_MS = 15_000;
+const POLL_MS = 60_000;
 
 function readSeen(): Set<string> {
   try {
@@ -87,8 +88,8 @@ export default function AttendanceAlertToasts() {
     };
 
     void poll();
-    const timer = window.setInterval(() => void poll(), POLL_MS);
-    return () => { cancelled = true; window.clearInterval(timer); };
+    useVisibleInterval(() => void poll(), POLL_MS, { runOnMount: false });
+    return () => { cancelled = true; };
   }, []);
 
   const dismiss = (id: string) => setToasts((current) => current.filter((toast) => toast.id !== id));

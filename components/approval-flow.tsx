@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, ChevronRight, ShieldCheck, UserPlus, X } from 'lucide-react';
+import { useVisibleInterval } from '@/components/use-visible-interval';
 
 export type DirectoryUser = {
   id: string; full_name: string; email: string; is_admin: boolean; active: boolean;
@@ -25,7 +26,7 @@ function signedUpLabel(value?: string) {
 }
 
 /** Shared polling hook for the admin user directory. Silent for non-admins. */
-export function useUserDirectory(pollMs = 45000) {
+export function useUserDirectory(pollMs = 180_000) {
   const [users, setUsers] = useState<DirectoryUser[]>([]);
   const [forbidden, setForbidden] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -45,8 +46,8 @@ export function useUserDirectory(pollMs = 45000) {
   useEffect(() => {
     alive.current = true;
     void load();
-    const timer = window.setInterval(() => void load(), pollMs);
-    return () => { alive.current = false; window.clearInterval(timer); };
+    useVisibleInterval(() => void load(), pollMs, { runOnMount: false });
+    return () => { alive.current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pollMs]);
 

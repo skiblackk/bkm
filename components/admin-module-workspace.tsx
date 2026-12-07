@@ -5,6 +5,7 @@ import { Activity, ArrowRight, BookOpen, CheckCircle2, Clock3, Download, FileSea
 import PrivateMessages from './private-messages';
 import AccessRequestConsole from './access-request-console';
 import { businessDate } from '@/lib/business-clock';
+import { useVisibleInterval } from '@/components/use-visible-interval';
 
 type ModuleId = 'access' | 'people' | 'communications' | 'finance';
 type Session = { account: string; name: string; role: string; initials: string; isAdmin: boolean; staffId: string | null; permissions: string[] };
@@ -24,7 +25,7 @@ export default function AdminModuleWorkspace({ module }: { module: ModuleId }) {
   const [payload, setPayload] = useState<Payload | null>(null); const [session, setSession] = useState<Session | null>(null); const [query, setQuery] = useState(''); const [notice, setNotice] = useState(''); const [busy, setBusy] = useState(false);
   const config = modules.find((item) => item.id === module)!;
   const load = async () => { const [adminResponse, sessionResponse] = await Promise.all([fetch('/api/admin', { cache: 'no-store' }), fetch('/api/auth/session', { cache: 'no-store' })]); if (adminResponse.ok) setPayload(await adminResponse.json()); if (sessionResponse.ok) setSession((await sessionResponse.json()).session); };
-  useEffect(() => { void load(); void fetch('/api/presence', { method: 'POST' }); const timer = window.setInterval(() => { void fetch('/api/presence', { method: 'POST' }); }, 30_000); return () => window.clearInterval(timer); }, []);
+  useVisibleInterval(() => { void load(); }, 120_000, { runOnMount: true });
   const today = payload?.attendance.records.filter((record) => record.date === businessDate()) ?? [];
   const present = today.filter((record) => record.status === 'Present' || record.status === 'Remote Work').length; const late = today.filter((record) => record.status === 'Late').length; const absent = today.filter((record) => record.status === 'Not Checked In').length;
   const filteredUsers = useMemo(() => payload?.users.filter((user) => `${user.name} ${user.email ?? ''} ${user.role}`.toLowerCase().includes(query.toLowerCase())) ?? [], [payload, query]);

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity, Armchair, Clock3, DoorOpen, Loader2, LogOut, RefreshCcw, Search, ShieldCheck, X,
 } from 'lucide-react';
+import { useVisibleInterval } from '@/components/use-visible-interval';
 
 /**
  * What the team is doing, and who is still on duty.
@@ -91,8 +92,7 @@ export default function StaffActivityBoard({ dense = false }: { dense?: boolean 
 
   useEffect(() => {
     void load();
-    const timer = setInterval(() => { void load(); }, 30_000);
-    return () => clearInterval(timer);
+    useVisibleInterval(() => { void load(); }, 90_000, { runOnMount: false });
   }, [load]);
 
   const forceCheckOut = async (row: SessionRow) => {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, BellRing, Check, KeyRound, Loader2, ThumbsDown, X } from 'lucide-react';
+import { useVisibleInterval } from '@/components/use-visible-interval';
 
 /**
  * The pop-up an administrator sees the moment a permission request is raised.
@@ -74,8 +75,7 @@ export default function AccessRequestToasts() {
 
   useEffect(() => {
     void poll();
-    const timer = setInterval(() => { void poll(); }, 20_000);
-    return () => clearInterval(timer);
+    useVisibleInterval(() => { void poll(); }, 90_000, { runOnMount: false });
   }, [poll]);
 
   const dismiss = (id: string) => {

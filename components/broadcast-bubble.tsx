@@ -2,6 +2,7 @@
 
 import { BellRing, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useVisibleInterval } from '@/components/use-visible-interval';
 
 type Broadcast = { id: string; senderName: string; body: string; createdAt: string };
 
@@ -20,8 +21,7 @@ export default function BroadcastBubble() {
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 15000);
-    return () => window.clearInterval(timer);
+    useVisibleInterval(() => void load(), 120_000, { runOnMount: false });
   }, []);
 
   if (!broadcast || dismissed === broadcast.id) return null;

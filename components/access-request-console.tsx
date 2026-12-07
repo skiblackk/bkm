@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { BadgeCheck, BellRing, Check, KeyRound, Loader2, RefreshCcw, ShieldCheck, ThumbsDown, X } from 'lucide-react';
+import { useVisibleInterval } from '@/components/use-visible-interval';
 
 /**
  * The permission requests staff have raised, where the administrator already
@@ -41,7 +42,7 @@ function stamp(iso: string | null) {
 }
 
 /** Just the number waiting, for a badge somewhere else on the screen. */
-export function usePendingAccessRequests(intervalMs = 30_000) {
+export function usePendingAccessRequests(intervalMs = 120_000) {
   const [pending, setPending] = useState(0);
   useEffect(() => {
     let live = true;
@@ -54,8 +55,8 @@ export function usePendingAccessRequests(intervalMs = 30_000) {
       } catch { /* leave the last count */ }
     };
     void tick();
-    const timer = setInterval(tick, intervalMs);
-    return () => { live = false; clearInterval(timer); };
+    useVisibleInterval(tick, intervalMs, { runOnMount: false });
+    return () => { live = false; };
   }, [intervalMs]);
   return pending;
 }
@@ -80,8 +81,8 @@ export default function AccessRequestConsole({ compact = false }: { compact?: bo
 
   useEffect(() => {
     void load();
-    const timer = setInterval(() => { void load(); }, 30_000);
-    return () => clearInterval(timer);
+    useVisibleInterval(() => { void load(); }, 120_000, { runOnMount: false });
+    return () => undefined;
   }, [load]);
 
   const decide = async (row: RequestRow, decision: 'Approved' | 'Rejected') => {
