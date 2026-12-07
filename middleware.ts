@@ -3,7 +3,9 @@ import { NextResponse, type NextRequest } from 'next/server';
 
 // `/privacy` is public on purpose: Google's reviewers must be able to fetch it
 // without an account before the OAuth app can leave Testing mode.
-const publicPaths = new Set(['/','/login','/auth/callback','/privacy','/privacy/']);
+// `/about` is public for the same reason as `/privacy`: it is the homepage
+// Google's reviewers are given, and it must render without an account.
+const publicPaths = new Set(['/','/login','/auth/callback','/privacy','/privacy/','/about','/about/']);
 const protectedPrefixes = ['/admin','/clients','/engagements','/tasks','/staff','/quotations','/reports','/assistant','/messages','/portal'];
 
 export async function middleware(request: NextRequest) {
