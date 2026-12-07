@@ -85,7 +85,7 @@ Both Vercel projects need the **same** `BKM_ALERT_SECRET`:
 | --- | --- | --- |
 | `bkm` | `BKM_ALERT_SECRET` | shared secret (sensitive) |
 | `bkm` | `AGENTPLUS_ALERT_URL` | `https://agentplusmanagement.vercel.app/api/bkm/alerts` |
-| `bkm` | `BKM_PUBLIC_URL` | `https://bkm-livid.vercel.app` (the link on the notification) |
+| `bkm` | `BKM_PUBLIC_URL` | `https://bkm-ug2g.vercel.app` (the link on the notification) |
 | `bkm` | `BKM_MONITOR_CRON_SECRET` | optional, for the scheduled sweep |
 | `agentplusmanagement` | `BKM_ALERT_SECRET` | same secret |
 | `agentplusmanagement` | `BKM_PUBLIC_URL` | optional, same public URL |
@@ -95,7 +95,7 @@ else needs to change.
 
 ## Proving it works
 
-1. Open `https://bkm-livid.vercel.app/api/monitor/status` while signed in. It reports
+1. Open `https://bkm-ug2g.vercel.app/api/monitor/status` while signed in. It reports
    `configured: true`, `agentplus.accepted: true`, and the last deliveries.
 2. Sign in to AgentPlus and open the bell: a `BKM issue: …` entry links back to BKM.
 3. To send one on purpose, sign in to BKM and post to `/api/bridge` with

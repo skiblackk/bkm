@@ -1,6 +1,6 @@
 # Quotations — how the delivery system works
 
-Live at **https://bkm-livid.vercel.app/quotations** (staff sign-in required).
+Live at **https://bkm-ug2g.vercel.app/quotations** (staff sign-in required).
 Migration `020_quotations_delivery.sql` is applied to project `pdtcciudkolyegaianaa`.
 
 ## What a quotation is
