@@ -24,7 +24,13 @@ export async function GET() {
     currentStaffSession(session).catch(() => null),
     readActivity({ actorId: session.account, limit: 25 }).catch(() => []),
   ]);
+  // The employee's own leave balance, so the form can warn before they submit
+  // rather than after the database refuses.
+  const { data: balanceRows } = await admin.rpc('bkm_leave_balance', { p_profile_id: session.account });
+  const leaveBalance = Array.isArray(balanceRows) ? balanceRows[0] ?? null : balanceRows ?? null;
+
   return NextResponse.json({
+    leaveBalance,
     leaveRequests: leave.data ?? [],
     accessRequests: access.data ?? [],
     // The personal feed is the audit trail narrowed to this person, so "My

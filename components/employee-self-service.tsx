@@ -36,6 +36,10 @@ export default function EmployeeSelfService() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [staffSession, setStaffSession] = useState<SessionRow | null>(null);
 
+  // Balance from the database, not computed here: the policy is the server's,
+  // and a browser that guesses it will eventually disagree with the trigger that
+  // actually refuses the request.
+  const [leaveBalance, setLeaveBalance] = useState<{ remaining_days: string; entitled_days: string; can_apply: boolean; blocked_reason: string | null } | null>(null);
   const [leaveType, setLeaveType] = useState('annual');
   const [startsOn, setStartsOn] = useState('');
   const [endsOn, setEndsOn] = useState('');
@@ -55,6 +59,7 @@ export default function EmployeeSelfService() {
     const payload = await res.json();
     if (!res.ok) throw new Error(payload.error ?? 'Unable to load your workspace.');
     setLeaveRequests(payload.leaveRequests ?? []);
+    setLeaveBalance(payload.leaveBalance ?? null);
     setAccessRequests(payload.accessRequests ?? []);
     setFeed(payload.activity ?? []);
     setProfile(payload.profile ?? null);
@@ -89,6 +94,23 @@ export default function EmployeeSelfService() {
       <div className="flex flex-col rounded-2xl border border-line bg-white p-5 shadow-panel">
         <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500"><CalendarDays size={13} /> My leave</div>
         <h3 className="mt-1 text-base font-semibold tracking-[-0.02em] text-navy">Leave requests</h3>
+
+        {leaveBalance && (
+          <div className={`mt-3 rounded-lg border px-3 py-2 ${leaveBalance.can_apply ? 'border-line bg-canvas/60' : 'border-rose-200 bg-rose-50'}`}>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-slate-500">Annual leave left</span>
+              <span className={`text-sm font-semibold tabular ${leaveBalance.can_apply ? 'text-navy' : 'text-rose-700'}`}>
+                {Number(leaveBalance.remaining_days)} of {Number(leaveBalance.entitled_days)} days
+              </span>
+            </div>
+            {!leaveBalance.can_apply && (
+              <p className="mt-1 text-[10px] leading-4 text-rose-700">
+                {leaveBalance.blocked_reason ?? 'Further leave cannot be applied for under BKM policy.'}
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="mt-3 flex flex-col gap-2">
           <select className="h-9 rounded-lg border border-line px-2 text-xs" value={leaveType} onChange={(e) => setLeaveType(e.target.value)}>
             <option value="annual">Annual leave</option><option value="sick">Sick leave</option><option value="personal">Personal leave</option><option value="unpaid">Unpaid leave</option>
@@ -100,7 +122,7 @@ export default function EmployeeSelfService() {
           <textarea className="min-h-16 rounded-lg border border-line px-2 py-1.5 text-xs" placeholder="Reason (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
           <button
             type="button"
-            disabled={busy || !startsOn || !endsOn}
+            disabled={busy || !startsOn || !endsOn || (leaveType === 'annual' && leaveBalance?.can_apply === false)}
             onClick={() => { void act({ action: 'request-leave', leaveType, startsOn, endsOn, reason }).then((payload) => { if (payload) { setMessage(`Leave request sent${Number(payload.notified ?? 0) > 0 ? ` — ${payload.notified} administrator${Number(payload.notified) === 1 ? '' : 's'} notified` : ''}.`); setReason(''); } }); }}
             className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-navy px-3 text-[11px] font-bold text-white disabled:opacity-40"
           >

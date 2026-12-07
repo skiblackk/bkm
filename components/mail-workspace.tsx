@@ -167,6 +167,8 @@ export default function MailWorkspace() {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // Which mailbox the confirmation dialog is about, or null when it is closed.
+  const [confirmDisconnect, setConfirmDisconnect] = useState<MailConnectionView | null>(null);
 
   const load = useCallback(async () => {
     const response = await fetch('/api/mail', { cache: 'no-store' });
@@ -344,6 +346,97 @@ export default function MailWorkspace() {
           </button>
         </div>
       ))}
+
+      {/* Every connected mailbox gets its own controls, whether there is one of
+          them or two. Until now the disconnect call existed in this file and no
+          button ever invoked it, so an employee had no way out of a connection
+          that had started behaving badly — which is precisely when someone needs
+          one. Reconnect is offered alongside it: a mailbox that is merely broken
+          should not require disconnecting first, and a mailbox that is genuinely
+          finished should not require reconnecting to find that out. */}
+      {active.length > 0 && (
+        <div className="space-y-2">
+          {active.map((connection) => (
+            <div
+              key={`manage-${connection.id}`}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-white px-3 py-2.5"
+            >
+              <div className="flex items-center gap-2">
+                <ProviderMark provider={connection.provider} />
+                <div>
+                  <p className="text-[11px] font-bold text-navy">{connection.emailAddress}</p>
+                  <p className="text-[10px] text-slate-400">
+                    Connected {connection.providerLabel} mailbox &middot; only you can read it
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => connect(connection.provider)}
+                  disabled={connecting !== null || busy !== null}
+                  className="flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-600 hover:border-slate-300 disabled:opacity-40"
+                >
+                  {connecting === connection.provider
+                    ? <Loader2 size={11} className="animate-spin" />
+                    : <RefreshCw size={11} />}
+                  Reconnect
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDisconnect(connection)}
+                  disabled={busy !== null}
+                  className="flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+                >
+                  {busy === connection.id
+                    ? <Loader2 size={11} className="animate-spin" />
+                    : <Unplug size={11} />}
+                  Disconnect
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Disconnecting is destructive and irreversible from this screen, so it
+          asks once, in a dialog that names the mailbox. It is not a confirm()
+          because a browser dialog cannot say which account is about to go. */}
+      {confirmDisconnect && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy/40 p-4">
+          <div className="w-full max-w-md rounded-xl border border-line bg-white p-5 shadow-xl">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-50 text-rose-700">
+                <Unplug size={16} />
+              </span>
+              <div>
+                <h2 className="text-sm font-semibold text-navy">Disconnect this mailbox?</h2>
+                <p className="mt-1.5 text-xs leading-5 text-slate-500">
+                  <span className="font-semibold text-navy">{confirmDisconnect.emailAddress}</span> will be
+                  removed from BKM Mail and the stored permission will be destroyed. Messages already
+                  saved to the workspace stay where they are. You can reconnect at any time.
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDisconnect(null)}
+                className="rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:border-slate-300"
+              >
+                Keep it connected
+              </button>
+              <button
+                type="button"
+                onClick={() => void disconnect(confirmDisconnect).then(() => setConfirmDisconnect(null))}
+                className="rounded-md bg-rose-600 px-3 py-2 text-[11px] font-bold text-white hover:bg-rose-700"
+              >
+                Disconnect
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {active.length === 0 ? (
         <Disconnected state={state} onConnect={connect} connecting={connecting} guidance={guidance} />

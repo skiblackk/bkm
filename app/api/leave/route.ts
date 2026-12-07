@@ -30,9 +30,16 @@ export async function GET() {
     const { data: profiles } = await admin.from('profiles').select('id, full_name, email').in('id', requesterIds);
     for (const profile of profiles ?? []) names.set(String(profile.id), String(profile.full_name ?? profile.email ?? 'Staff member'));
   }
+  // The caller's own balance, so the form can show "8 of 21 days left" and say
+  // why it will refuse a submission before the employee fills it in. The policy
+  // floor is returned too — the number is BKM's, not the browser's, to know.
+  const { data: balanceRows } = await admin.rpc('bkm_leave_balance', { p_profile_id: session.account });
+  const balance = Array.isArray(balanceRows) ? balanceRows[0] ?? null : balanceRows ?? null;
+
   return NextResponse.json({
     requests: rows.map((row) => ({ ...row, requesterName: names.get(String(row.user_id)) ?? 'Staff member' })),
     canDecide,
+    balance,
   });
 }
 
@@ -51,7 +58,14 @@ export async function POST(request: Request) {
       const reason = String(input.reason ?? '').slice(0, 1000);
       if (!startsOn || !endsOn || endsOn < startsOn) return NextResponse.json({ error: 'A valid date range is required.' }, { status: 400 });
       const { data: created, error } = await admin.from('leave_requests').insert({ user_id: session.account, leave_type: leaveType, starts_on: startsOn, ends_on: endsOn, reason }).select('*').single();
-      if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+      if (error) {
+        // A policy refusal is the database trigger speaking (code 23514). It is a
+        // legitimate answer to the employee, not a server fault, and its wording
+        // is the policy itself — so it is passed through as a 409 rather than
+        // flattened into "something went wrong".
+        const refused = error.code === '23514';
+        return NextResponse.json({ error: error.message }, { status: refused ? 409 : 400 });
+      }
       await recordAudit({ actorId: session.account, actorName: session.name, actorRole: session.role, action: 'leave_requested', targetType: 'LeaveRequest', targetId: created.id, detail: `${leaveType} leave ${startsOn} → ${endsOn}`, severity: 'info' });
       // A submitted request that nobody is told about is the second half of the
       // reported bug: it was written, but no administrator was ever notified.
