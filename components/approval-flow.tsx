@@ -46,10 +46,12 @@ export function useUserDirectory(pollMs = 180_000) {
   useEffect(() => {
     alive.current = true;
     void load();
-    useVisibleInterval(() => void load(), pollMs, { runOnMount: false });
     return () => { alive.current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pollMs]);
+
+  // Component level: a hook inside useEffect is an invalid hook call.
+  useVisibleInterval(() => void load(), pollMs, { runOnMount: false });
 
   const act = async (userId: string, action: 'approve' | 'reject') => {
     setBusyId(userId);

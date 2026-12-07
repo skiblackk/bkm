@@ -19,10 +19,8 @@ export default function BroadcastBubble() {
     if (latest && window.sessionStorage.getItem('bkm-dismissed-broadcast') === latest.id) setDismissed(latest.id);
   };
 
-  useEffect(() => {
-    void load();
-    useVisibleInterval(() => void load(), 120_000, { runOnMount: false });
-  }, []);
+  // Component level, not inside useEffect — see useVisibleInterval's header.
+  useVisibleInterval(() => void load(), 120_000, { runOnMount: true });
 
   if (!broadcast || dismissed === broadcast.id) return null;
 

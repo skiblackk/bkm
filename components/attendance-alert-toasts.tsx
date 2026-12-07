@@ -1,7 +1,7 @@
 'use client';
 
 import { AlertTriangle, BellRing, CheckCircle2, Clock3, Loader2, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVisibleInterval } from '@/components/use-visible-interval';
 
 /**
@@ -62,35 +62,38 @@ export default function AttendanceAlertToasts() {
   // Collapsed until asked for: a notification must not cover the page it is about.
   const [expanded, setExpanded] = useState(false);
 
+  // Mount-time setup only: read the already-seen ids once.
   useEffect(() => {
     seen.current = readSeen();
     ready.current = true;
-
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const response = await fetch('/api/notifications?unread=true', { cache: 'no-store' });
-        if (!response.ok) return;
-        const payload = (await response.json()) as { notifications?: Notification[] };
-        if (cancelled || !ready.current) return;
-        const fresh = (payload.notifications ?? []).filter(
-          (item) => item.category === 'Attendance' && !seen.current.has(item.id),
-        );
-        if (!fresh.length) return;
-        // newest first, and never flood the screen
-        const ordered = fresh.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        for (const item of ordered) seen.current.add(item.id);
-        writeSeen(seen.current);
-        setToasts((current) => [...current, ...ordered.filter((item) => !current.some((toast) => toast.id === item.id))].slice(0, MAX_TOASTS));
-      } catch {
-        /* a failed poll must never disturb the page */
-      }
-    };
-
-    void poll();
-    useVisibleInterval(() => void poll(), POLL_MS, { runOnMount: false });
-    return () => { cancelled = true; };
   }, []);
+
+  // The poll lives at component scope because a hook cannot be called from
+  // inside useEffect — doing so is an invalid hook call and unmounts the tree
+  // (React error #321). useVisibleInterval also skips hidden tabs, so the
+  // cancelled flag the old effect carried is no longer needed: nothing runs
+  // once the component is gone.
+  const poll = useCallback(async () => {
+    try {
+      const response = await fetch('/api/notifications?unread=true', { cache: 'no-store' });
+      if (!response.ok) return;
+      const payload = (await response.json()) as { notifications?: Notification[] };
+      if (!ready.current) return;
+      const fresh = (payload.notifications ?? []).filter(
+        (item) => item.category === 'Attendance' && !seen.current.has(item.id),
+      );
+      if (!fresh.length) return;
+      // newest first, and never flood the screen
+      const ordered = fresh.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      for (const item of ordered) seen.current.add(item.id);
+      writeSeen(seen.current);
+      setToasts((current) => [...current, ...ordered.filter((item) => !current.some((toast) => toast.id === item.id))].slice(0, MAX_TOASTS));
+    } catch {
+      /* a failed poll must never disturb the page */
+    }
+  }, []);
+
+  useVisibleInterval(() => void poll(), POLL_MS, { runOnMount: true });
 
   const dismiss = (id: string) => setToasts((current) => current.filter((toast) => toast.id !== id));
 

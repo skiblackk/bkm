@@ -90,10 +90,10 @@ export default function StaffActivityBoard({ dense = false }: { dense?: boolean 
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    useVisibleInterval(() => { void load(); }, 90_000, { runOnMount: false });
-  }, [load]);
+  // A hook cannot be called from inside useEffect — that is an invalid hook call
+  // and React unmounts the whole tree. Called at component level, with the load
+  // itself as the mount behaviour, which is what the old effect was doing anyway.
+  useVisibleInterval(() => { void load(); }, 90_000, { runOnMount: true });
 
   const forceCheckOut = async (row: SessionRow) => {
     setBusy(row.id);

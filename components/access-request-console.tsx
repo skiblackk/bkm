@@ -44,20 +44,17 @@ function stamp(iso: string | null) {
 /** Just the number waiting, for a badge somewhere else on the screen. */
 export function usePendingAccessRequests(intervalMs = 120_000) {
   const [pending, setPending] = useState(0);
-  useEffect(() => {
-    let live = true;
-    const tick = async () => {
-      try {
-        const response = await fetch('/api/access-requests', { cache: 'no-store' });
-        if (!response.ok) return;
-        const body = await response.json();
-        if (live) setPending(Number(body.counts?.pending ?? 0));
-      } catch { /* leave the last count */ }
-    };
-    void tick();
-    useVisibleInterval(tick, intervalMs, { runOnMount: false });
-    return () => { live = false; };
-  }, [intervalMs]);
+  // Component scope, because useVisibleInterval is a hook: calling it from
+  // inside useEffect is an invalid hook call (React error #321).
+  const tick = useCallback(async () => {
+    try {
+      const response = await fetch('/api/access-requests', { cache: 'no-store' });
+      if (!response.ok) return;
+      const body = await response.json();
+      setPending(Number(body.counts?.pending ?? 0));
+    } catch { /* leave the last count */ }
+  }, []);
+  useVisibleInterval(() => void tick(), intervalMs, { runOnMount: true });
   return pending;
 }
 
@@ -79,11 +76,8 @@ export default function AccessRequestConsole({ compact = false }: { compact?: bo
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    useVisibleInterval(() => { void load(); }, 120_000, { runOnMount: false });
-    return () => undefined;
-  }, [load]);
+  // Component level — see useVisibleInterval's header.
+  useVisibleInterval(() => { void load(); }, 120_000, { runOnMount: true });
 
   const decide = async (row: RequestRow, decision: 'Approved' | 'Rejected') => {
     setBusy(row.id);

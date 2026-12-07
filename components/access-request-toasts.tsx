@@ -73,10 +73,8 @@ export default function AccessRequestToasts() {
     } catch { /* polling is best-effort */ }
   }, []);
 
-  useEffect(() => {
-    void poll();
-    useVisibleInterval(() => { void poll(); }, 90_000, { runOnMount: false });
-  }, [poll]);
+  // Component level. `poll` is a stable useCallback, so the dependency is kept.
+  useVisibleInterval(() => { void poll(); }, 90_000, { runOnMount: true });
 
   const dismiss = (id: string) => {
     seen.current.add(id);
