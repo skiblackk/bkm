@@ -42,7 +42,6 @@ export async function POST(request: Request) {
       body: verdict.summary.slice(0, 500),
       link_path: '/mail',
       related_type: 'mail',
-      related_id: 'probe-' + Date.now(),
       dedupe_key: 'probe-' + Date.now(),
     }).select('id').maybeSingle();
     notificationId = data?.id ?? null;

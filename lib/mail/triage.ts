@@ -348,9 +348,17 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
             body: `${verdict.summary}${inSpam ? ' (found in Spam)' : inTrash ? ' (found in Trash)' : ''}${leave && verdict.needsReply ? ' Automatic reply sent.' : ''}`.slice(0, 500),
             link_path: '/mail',
             related_type: 'mail',
-            related_id: providerMessageId,
+            // related_id is a uuid column, so a Gmail message id (a hex string)
+            // cannot go here. It was silently rejecting the whole insert — which
+            // is how a notification feature ends up with no notifications. The
+            // Gmail id goes in dedupe_key, which is text and unique, so it still
+            // prevents the same mail notifying twice.
             dedupe_key: `mail-${providerMessageId}`,
-          }).then(() => undefined, () => undefined);
+          }).then((response) => {
+            // Silently swallowing this is exactly how the bell ended up empty
+            // while every count said the feature was working.
+            if (response.error) result.errors.push(`notification not written: ${response.error.message}`);
+          }, (error) => { result.errors.push(`notification not written: ${error instanceof Error ? error.message : 'failed'}`); });
 
           const push = await sendPushToProfile(profileId, {
             title: verdict.needsReply ? `${message.fromName ?? message.fromAddress ?? 'New mail'} · reply needed` : 'New mail',
