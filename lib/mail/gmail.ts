@@ -175,7 +175,7 @@ export function gmailFolderQuery(folder: MailFolder | MailScope, search?: string
     // without this, a client's email that a filter filed into Spam is invisible,
     // which is precisely the mail most worth surfacing.
     return {
-      q: ['in:anywhere not in:chats -in:sent -in:drafts', (search ?? '').trim()].filter(Boolean).join(' '),
+      q: ['in:anywhere -in:chats -in:sent -in:drafts', (search ?? '').trim()].filter(Boolean).join(' '),
     };
   }
   const term = (search ?? '').trim();
