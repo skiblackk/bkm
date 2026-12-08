@@ -7,7 +7,7 @@
  * Team & access, because they are one question ("who is here and what may they
  * do?"), and the six old addresses still resolve.
  */
-export type AdminTabId = 'overview' | 'people' | 'operations' | 'team';
+export type AdminTabId = 'overview' | 'people' | 'operations' | 'team' | 'bridge';
 
 export type AdminTab = {
   id: AdminTabId;
@@ -22,6 +22,9 @@ export const ADMIN_TABS: readonly AdminTab[] = [
   { id: 'people', label: 'People', blurb: 'Attendance and the team', aliases: [] },
   { id: 'operations', label: 'Operations', blurb: 'Finance and communications', aliases: ['finance', 'communications'] },
   { id: 'team', label: 'Team & access', blurb: 'Accounts, permissions, audit', aliases: ['users', 'access'] },
+  // Administrator-only, and named for what it is rather than euphemised: this is
+  // the thing that connects the two systems and holds a copy of this one.
+  { id: 'bridge', label: 'System bridge', blurb: 'AgentPlus link, backups, diagnostics', aliases: ['agentplus', 'backup', 'bridge'] },
 ];
 
 const BY_ID = new Map(ADMIN_TABS.map((tab) => [tab.id, tab]));
