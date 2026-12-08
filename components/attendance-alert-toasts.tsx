@@ -112,7 +112,7 @@ export default function AttendanceAlertToasts() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ notificationId: toast.id, isRead: true }),
     }).catch(() => undefined);
-    window.location.assign(toast.linkPath ?? '/admin/people');
+    window.location.assign(toast.linkPath ?? (toast.category.startsWith('mail') ? '/mail' : '/admin/people'));
   };
 
   if (!toasts.length) return null;
@@ -125,7 +125,7 @@ export default function AttendanceAlertToasts() {
     // covers the message box on the assistant screens. A notification must not
     // block the work it is notifying about, so the cards stay out of the layout
     // until asked for — one counter, one click.
-    <div className="pointer-events-none fixed bottom-4 right-4 z-[70] flex w-[min(390px,calc(100vw-2rem))] flex-col items-end gap-2" role="status" aria-live="polite" aria-label="Attendance alerts">
+    <div className="pointer-events-none fixed bottom-4 right-4 z-[70] flex w-[min(390px,calc(100vw-2rem))] flex-col items-end gap-2" role="status" aria-live="polite" aria-label="Alerts">
       {!expanded && (
         <button
           type="button"
@@ -134,7 +134,15 @@ export default function AttendanceAlertToasts() {
           className="pointer-events-auto flex items-center gap-2 rounded-full border border-gold/50 bg-white pl-2.5 pr-3.5 py-2 text-[11px] font-semibold text-navy shadow-deep transition hover:border-gold"
         >
           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-red-600 text-[10px] font-bold text-white">{toasts.length}</span>
-          attendance alert{toasts.length === 1 ? '' : 's'}
+          {(() => {
+            // The pill names what it is holding. Calling a mail alert an
+            // "attendance alert" teaches people to ignore both.
+            const mail = toasts.filter((t) => t.category.startsWith('mail')).length;
+            const attendance = toasts.length - mail;
+            if (mail && !attendance) return `email alert${mail === 1 ? '' : 's'}`;
+            if (mail && attendance) return `${attendance} attendance · ${mail} email`;
+            return `attendance alert${attendance === 1 ? '' : 's'}`;
+          })()}
           <span className="text-[10px] font-normal text-slate-400">click to review</span>
         </button>
       )}
@@ -155,16 +163,20 @@ export default function AttendanceAlertToasts() {
       {toasts.map((toast) => {
         const missing = /not checked in/i.test(toast.title);
         const urgent = toast.priority === 'High' || toast.priority === 'Urgent';
+        const isMail = toast.category.startsWith('mail');
+        const heading = isMail
+          ? (toast.category === 'mail_reply_needed' ? 'Needs your reply' : 'New mail')
+          : `Attendance alert${urgent ? ' · priority' : ''}`;
         return (
           <div key={toast.id} className="pointer-events-auto animate-page-in overflow-hidden rounded-2xl border border-gold/50 bg-white shadow-deep">
             <div className="flex items-start gap-3 bg-gradient-to-r from-gold/15 to-white p-4">
-              <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white ${missing ? 'bg-red-600' : 'bg-amber-500'}`}>
-                {missing ? <AlertTriangle size={17} /> : <Clock3 size={17} />}
+              <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white ${isMail ? 'bg-navy' : missing ? 'bg-red-600' : 'bg-amber-500'}`}>
+                {isMail ? <BellRing size={17} /> : missing ? <AlertTriangle size={17} /> : <Clock3 size={17} />}
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-gold">Attendance alert{urgent ? ' · priority' : ''}</div>
-                  <button type="button" onClick={() => dismiss(toast.id)} aria-label="Dismiss attendance alert" className="text-slate-400 hover:text-navy"><X size={14} /></button>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-gold">{heading}</div>
+                  <button type="button" onClick={() => dismiss(toast.id)} aria-label="Dismiss alert" className="text-slate-400 hover:text-navy"><X size={14} /></button>
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-navy">
                   <BellRing size={13} className="shrink-0 text-gold" />{toast.title}
@@ -172,7 +184,7 @@ export default function AttendanceAlertToasts() {
                 <p className="mt-1 text-xs leading-5 text-slate-600">{toast.body}</p>
                 <div className="mt-3 flex items-center gap-2">
                   <button type="button" onClick={() => void openRecord(toast)} className="rounded-lg bg-navy px-3 py-1.5 text-[10px] font-bold text-white hover:bg-navy/90">
-                    View attendance record
+                    {isMail ? 'Read in BKM Mail' : 'View attendance record'}
                   </button>
                   <button type="button" onClick={() => dismiss(toast.id)} className="rounded-lg border border-line px-3 py-1.5 text-[10px] font-bold text-slate-600 hover:border-gold">
                     Dismiss
@@ -221,13 +233,13 @@ export function AttendanceAlertBell() {
 
   return (
     <div className="relative z-[80]">
-      <button type="button" aria-label="Attendance alerts" onClick={() => setOpen((value) => !value)} className="relative flex h-9 w-9 items-center justify-center rounded-md border border-line bg-white text-navy hover:border-gold">
+      <button type="button" aria-label="Alerts" onClick={() => setOpen((value) => !value)} className="relative flex h-9 w-9 items-center justify-center rounded-md border border-line bg-white text-navy hover:border-gold">
         <BellRing size={15} />
         {unread > 0 && <span className="absolute -right-1 -top-1 flex min-h-4 min-w-4 items-center justify-center rounded-full bg-gold px-1 text-[9px] font-bold text-navy">{unread}</span>}
       </button>
       {open && <div className="absolute left-0 top-11 z-[95] w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-line bg-white shadow-deep">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <div><div className="text-sm font-semibold text-navy">Attendance alerts</div><div className="mt-0.5 text-[10px] text-slate-400">Automated 09:30 monitoring</div></div>
+          <div><div className="text-sm font-semibold text-navy">Alerts</div><div className="mt-0.5 text-[10px] text-slate-400">Attendance and email assistant</div></div>
           <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="text-slate-400 hover:text-navy"><X size={14} /></button>
         </div>
         <div className="max-h-[340px] overflow-y-auto">
@@ -243,7 +255,7 @@ export function AttendanceAlertBell() {
               </div>
             </button>
           ))}
-          {!items.length && <div className="px-4 py-8 text-center"><CheckCircle2 size={18} className="mx-auto text-emerald-400" /><div className="mt-2 text-xs font-semibold text-slate-500">No attendance alerts</div><div className="mt-1 text-[10px] text-slate-400">Everyone due in has checked in.</div></div>}
+          {!items.length && <div className="px-4 py-8 text-center"><CheckCircle2 size={18} className="mx-auto text-emerald-400" /><div className="mt-2 text-xs font-semibold text-slate-500">Nothing to report</div><div className="mt-1 text-[10px] text-slate-400">Everyone due in has checked in, and no mail needs you.</div></div>}
         </div>
         {busy && <div className="flex items-center gap-2 border-t border-line px-4 py-2 text-[10px] text-slate-400"><Loader2 size={12} className="animate-spin" />Opening…</div>}
       </div>}
