@@ -4,7 +4,8 @@ import { isPermissionError } from '@/lib/permissions';
 import { getConnection, recordMailActivity } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { listMessages, MailProviderError, type MailFolder } from '@/lib/mail/gmail';
-import { folderCounts, listNeedsReply, listStored, readSyncState, saveMessages, writeSyncState } from '@/lib/mail/store';
+import { findStored, folderCounts, listNeedsReply, listStored, readSyncState, saveMessages, writeSyncState } from '@/lib/mail/store';
+import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -112,6 +113,68 @@ export async function GET(request: Request) {
       }
     }
 
+    /* One message, by its provider id.
+     *
+     * A notification links straight to the email it is about, and that email is
+     * often not in the folder being viewed — it was found in Spam, or it was
+     * archived. Rather than hoping it appears in whatever list happens to load,
+     * the screen asks for it by name. Returns the same shape the list uses, so
+     * the client can drop it in and open it.
+     */
+    const oneMessage = url.searchParams.get('message');
+    if (oneMessage) {
+      const found = await findStored(connection.id, oneMessage);
+      if (!found) {
+        return NextResponse.json(
+          // An explicit, actionable message: the old code let a malformed id
+          // travel to Postgres and surfaced "Invalid id value", which tells the
+          // reader nothing about what to do next.
+          { error: 'That message is no longer in this mailbox. It may have been deleted in Gmail. Open the folder it was in, or refresh.', missing: true },
+          { status: 404 },
+        );
+      }
+      const admin = createSupabaseAdminClient();
+      let triage: { needsReply: boolean; category: string; priority: string; summary: string | null } | null = null;
+      if (admin) {
+        const { data } = await admin
+          .from('mail_triage')
+          .select('needs_reply, category, priority, summary')
+          .eq('connection_id', connection.id)
+          .eq('provider_message_id', oneMessage)
+          .maybeSingle();
+        if (data) {
+          triage = {
+            needsReply: data.needs_reply === true,
+            category: String(data.category ?? 'other'),
+            priority: String(data.priority ?? 'Normal'),
+            summary: (data.summary as string | null) ?? null,
+          };
+        }
+      }
+      return NextResponse.json({
+        folder: folderParam ?? 'inbox',
+        messages: [{
+          id: found.providerMessageId,
+          triage,
+          threadId: found.providerThreadId,
+          subject: found.subject,
+          from: found.fromName ?? found.fromAddress,
+          fromAddress: found.fromAddress,
+          to: found.toAddresses,
+          snippet: found.snippet,
+          isUnread: found.isUnread,
+          isStarred: found.isStarred,
+          hasAttachments: found.hasAttachments,
+          date: found.internalDate,
+          labels: found.labels,
+        }],
+        total: 1,
+        counts: await folderCounts(connection.id),
+        page: 0,
+        sync: null,
+      });
+    }
+
     /* The assistant's shortlist. Deliberately before the folder read: it is a
      * different question from "what is in this folder", and it is the one the
      * notification promised to answer. */
@@ -135,7 +198,6 @@ export async function GET(request: Request) {
     // Attached here rather than fetched separately so the list can show "reply
     // needed" without a second round trip — a badge that arrives two seconds
     // after the list is a badge nobody waits for.
-    const { createSupabaseAdminClient } = await import('@/lib/supabase/admin');
     const admin = createSupabaseAdminClient();
     const verdicts = new Map<string, { needsReply: boolean; category: string; priority: string; summary: string | null }>();
     if (admin && messages.length) {

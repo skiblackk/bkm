@@ -38,6 +38,8 @@ import {
   ArchiveRestore,
   PauseCircle,
   PlayCircle,
+  Sparkles,
+  Users,
 } from 'lucide-react';
 import { ArrivalGate, CheckOutDialog, SessionBlocked, useStaffSession } from './staff-session';
 import { IdleLock, useIdleLock } from './idle-lock';
@@ -76,7 +78,15 @@ type Session = { account: string; name: string; role: string; initials: string; 
 
 type DataResponse = { snapshot: DemoSnapshot; metrics: DashboardMetrics; accounting: AccountingSnapshot | null; attendance: { settings: { expectedCheckIn: string; graceMinutes: number }; checkIn: { status: string; checkIn: string | null; checkOut: string | null } | null }; source: string };
 
-const navItems: { id: View | 'admin'; label: string; icon: typeof Home; permission?: PermissionId }[] = [
+type NavItem = { id: View | 'admin'; label: string; icon: typeof Home; permission?: PermissionId; hint?: string };
+
+/**
+ * The flat list, kept in one place.
+ *
+ * Every item still lives here so routing, permission checks and the mobile bar
+ * keep working off a single source; only the presentation is grouped, below.
+ */
+const navItems: NavItem[] = [
   { id: 'dashboard', label: 'Overview', icon: Home },
   { id: 'selfservice', label: 'My workspace', icon: UserCog },
   { id: 'admin', label: 'Admin command center', icon: ShieldCheck },
@@ -87,13 +97,171 @@ const navItems: { id: View | 'admin'; label: string; icon: typeof Home; permissi
   { id: 'quotations', label: 'Quotations', icon: FileText, permission: 'manage_clients' },
   { id: 'reports', label: 'Reports', icon: FileCheck2, permission: 'view_finance' },
   { id: 'documents', label: 'Documents', icon: FileText, permission: 'manage_documents' },
-  { id: 'assistant', label: 'Work assistant', icon: MessageSquareText, permission: 'use_assistant' },
-  { id: 'agent', label: 'Register agent', icon: Bot, permission: 'manage_clients' },
-  { id: 'mail', label: 'Mail', icon: Mail, permission: 'read_own_mail' },
+  { id: 'assistant', label: 'Work assistant', icon: MessageSquareText, permission: 'use_assistant', hint: 'Ask about the firm\u2019s work' },
+  { id: 'agent', label: 'Register agent', icon: Bot, permission: 'manage_clients', hint: 'Files clients and suppliers' },
+  { id: 'mail', label: 'Mail', icon: Mail, permission: 'read_own_mail', hint: 'Assistant, drafts, out-of-office' },
   { id: 'messages', label: 'Team messages', icon: MessageSquareText, permission: 'send_messages' },
 ];
 
+/**
+ * How the sidebar is arranged.
+ *
+ * Fourteen flat rows is a list, not a navigation. The groups below follow what a
+ * person is trying to do, and everything the assistant powers now sits together:
+ * Mail, Work assistant and Register agent are the same promise — the firm's
+ * records read and written by a model — and scattering them through the list
+ * made them look unrelated.
+ *
+ * Delivery and Clients start open because that is where the work happens; the
+ * others remember whether they were open, so the sidebar settles into the shape
+ * each person actually uses.
+ */
+const navGroups: { id: string; label: string; icon: typeof Home; items: Array<View | 'admin'>; defaultOpen?: boolean }[] = [
+  { id: 'delivery', label: 'Delivery', icon: LayoutList, items: ['tasks', 'engagements', 'quotations'], defaultOpen: true },
+  { id: 'clients', label: 'Clients', icon: BriefcaseBusiness, items: ['clients', 'documents'], defaultOpen: true },
+  { id: 'ai', label: 'AI workspace', icon: Sparkles, items: ['mail', 'assistant', 'agent'], defaultOpen: true },
+  { id: 'people', label: 'People', icon: Users, items: ['staff', 'messages'] },
+  { id: 'insight', label: 'Reports & finance', icon: FileCheck2, items: ['reports'] },
+];
+
 const taskStatuses: TaskStatus[] = ['Not Started', 'In Progress', 'Blocked', 'Submitted', 'Under Review', 'Completed'];
+
+/**
+ * The sidebar, grouped.
+ *
+ * Open groups are remembered per browser. That is a small thing, but a nav that
+ * forgets which section you were working in every morning is a nav you re-arrange
+ * every morning.
+ */
+function WorkspaceSidebar({
+  view,
+  navigate,
+  canAccess,
+  isAdmin,
+}: {
+  view: View;
+  navigate: (item: View | 'admin') => void;
+  canAccess: (item: NavItem) => boolean;
+  isAdmin: boolean;
+}) {
+  const OPEN_KEY = 'bkm-nav-open-groups';
+
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
+    if (typeof window === 'undefined') {
+      return Object.fromEntries(navGroups.map((group) => [group.id, group.defaultOpen === true]));
+    }
+    try {
+      const stored = window.localStorage.getItem(OPEN_KEY);
+      if (stored) return { ...Object.fromEntries(navGroups.map((group) => [group.id, group.defaultOpen === true])), ...(JSON.parse(stored) as Record<string, boolean>) };
+    } catch {
+      /* a corrupt value is not worth an error screen; fall back to the defaults */
+    }
+    return Object.fromEntries(navGroups.map((group) => [group.id, group.defaultOpen === true]));
+  });
+
+  const toggle = (id: string) => {
+    setOpenGroups((current) => {
+      const next = { ...current, [id]: !current[id] };
+      try {
+        window.localStorage.setItem(OPEN_KEY, JSON.stringify(next));
+      } catch {
+        /* storage unavailable: the group still opens, it just will not persist */
+      }
+      return next;
+    });
+  };
+
+  const byId = (id: View | 'admin') => navItems.find((item) => item.id === id);
+  const itemAllowed = (id: View | 'admin') => {
+    const item = byId(id);
+    if (!item) return false;
+    if (id === 'admin') return isAdmin;
+    return canAccess(item);
+  };
+
+  // Ungrouped items sit above the groups: Overview is where every session starts,
+  // and My workspace and the admin console are single destinations, not sections.
+  const standalone = ['dashboard', 'selfservice', 'admin'] as const;
+
+  return (
+    <nav className="mt-5 flex-1 overflow-y-auto px-3 pb-4">
+      {standalone.filter(itemAllowed).map((id) => {
+        const item = byId(id);
+        if (!item) return null;
+        const Icon = item.icon;
+        const active = view === id;
+        return (
+          <button
+            key={id}
+            onClick={() => navigate(id)}
+            className={`group flex w-full items-center gap-3 border-l-2 px-3 py-2.5 text-left text-xs font-semibold transition ${
+              active ? 'border-gold bg-white/10 text-white' : 'border-transparent text-white/55 hover:bg-white/5 hover:text-white'
+            }`}
+          >
+            <Icon size={16} className={active ? 'text-gold' : 'text-white/45'} />
+            {item.label}
+          </button>
+        );
+      })}
+
+      {navGroups.map((group) => {
+        const allowed = group.items.filter(itemAllowed);
+        if (!allowed.length) return null;
+        const open = openGroups[group.id] ?? false;
+        // A group is "active" when the current page is inside it, which is what
+        // keeps the sidebar telling you where you are even when it is collapsed.
+        const holdsCurrent = group.items.includes(view as View);
+        const GroupIcon = group.icon;
+
+        return (
+          <div key={group.id} className="mt-1">
+            <button
+              type="button"
+              onClick={() => toggle(group.id)}
+              aria-expanded={open}
+              className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-[10px] font-bold uppercase tracking-[0.12em] transition ${
+                holdsCurrent ? 'text-gold' : 'text-white/40 hover:text-white/70'
+              }`}
+            >
+              <GroupIcon size={13} className="shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{group.label}</span>
+              <ChevronDown size={13} className={`shrink-0 transition-transform ${open ? '' : '-rotate-90'}`} />
+            </button>
+
+            {open && (
+              <div className="mb-1 ml-3 border-l border-white/10 pl-2">
+                {allowed.map((id) => {
+                  const item = byId(id);
+                  if (!item) return null;
+                  const Icon = item.icon;
+                  const active = view === id;
+                  return (
+                    <button
+                      key={id}
+                      onClick={() => navigate(id)}
+                      className={`group flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-semibold transition ${
+                        active ? 'bg-white/10 text-white' : 'text-white/55 hover:bg-white/5 hover:text-white'
+                      }`}
+                    >
+                      <Icon size={14} className={active ? 'text-gold' : 'text-white/40'} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{item.label}</span>
+                        {/* The hint is what makes "AI workspace" more than a label:
+                            it says which of the three does what. Shown only for
+                            the group that is actually open. */}
+                        {item.hint && <span className="mt-0.5 block truncate text-[9px] font-normal leading-3 text-white/30">{item.hint}</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
 
 function viewFromPath(pathname: string): View {
   const value = pathname.split('/')[1] as View;
@@ -484,5 +652,5 @@ export default function WorkspaceApp({ initialView = 'dashboard' }: { initialVie
       case 'documents': return <div className="space-y-5"><PageTitle eyebrow="Evidence" title="Documents" description="Every upload in the register, including files that were never attached to a client record." /><DocumentLibrary clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} isAdmin={session.isAdmin} /></div>;
       case 'mail': return <MailWorkspace />;
       case 'messages': return <MessagesView session={session} />; default: return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; } };
-  return <div className="min-h-screen bg-canvas">{idle.locked && session && <IdleLock session={session} onUnlock={async (password) => { await staffDay.unlock(password); idle.unlock(); }} onSignOut={() => void endSession()} />}<CheckOutDialog open={checkOutOpen} session={staffDay.record} busy={checkOutBusy} error={checkOutError} onCancel={() => setCheckOutOpen(false)} onConfirm={(note) => { setCheckOutOpen(false); void closeAndSignOut(note).then(() => undefined); }} />{greeting && <WelcomeBack name={greeting.name} onDone={() => setGreeting(null)} />}<BroadcastBubble />{session?.isAdmin && <AttendanceAlertToasts />}<div className={`fixed inset-0 z-30 bg-navy/40 transition md:hidden ${sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={() => setSidebarOpen(false)} /><aside className={`fixed inset-y-0 left-0 z-40 flex w-[260px] flex-col bg-navy text-white shadow-deep transition-transform md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}><div className="flex h-[86px] items-center border-b border-white/10 bg-white px-5"><img src="/brand/bkm-logo.png" alt="BKM Audit Tax Advisory" className="h-auto w-[150px]" /><button onClick={() => setSidebarOpen(false)} className="ml-auto text-slate-400 md:hidden"><X size={18} /></button></div><div className="mx-4 mt-5 flex items-center gap-2 rounded-md border border-gold/30 bg-gold/10 px-3 py-2 text-[10px] font-bold uppercase tracking-[0.12em] text-navy">Internal control room</div><nav className="mt-5 flex-1 px-3">{navItems.filter((item) => item.id !== 'admin' && canAccess(item) || item.id === 'admin' && session.isAdmin).map((item) => { const Icon = item.icon; return <button key={item.id} onClick={() => navigate(item.id)} className={`group flex w-full items-center gap-3 border-l-2 px-3 py-3 text-left text-xs font-semibold transition ${view === item.id ? 'border-gold bg-white/10 text-white' : 'border-transparent text-white/55 hover:bg-white/5 hover:text-white'}`}><Icon size={16} className={view === item.id ? 'text-gold' : 'text-white/45'} />{item.label}</button>; })}</nav><div className="border-t border-white/10 p-4"><div className="flex w-full items-center gap-3 rounded-md p-2"><Avatar initials={session.initials} color="#f4b41b" size="sm" /><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-white">{session.name}</span><span className="block truncate text-[10px] text-white/50">{session.role}</span></span></div><div className="mt-3 flex justify-center border-t border-white/10 pt-3"><BuilderCredit tone="dark" /></div></div></aside><div className="md:pl-[260px]"><header className="sticky top-0 z-20 flex h-[78px] items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur md:px-8"><div className="flex items-center gap-3"><button onClick={() => setSidebarOpen(true)} className="text-navy md:hidden"><Menu size={20} /></button><div className="hidden items-center gap-2 text-xs text-slate-400 sm:flex"><span className="font-bold uppercase tracking-[0.12em] text-navy">BKM Associates</span><ChevronRight size={13} /><span>{navItems.find((item) => item.id === view)?.label}</span></div></div><div className="flex items-center gap-3"><div className="hidden items-center gap-2 text-[11px] text-slate-400 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Live workspace</div><NotificationCenter />{session?.isAdmin && <ApprovalToasts />}<button onClick={requestSignOut} className="flex h-9 items-center gap-2 rounded-md border border-line bg-white px-3 text-xs font-semibold text-navy hover:border-gold"><LogOut size={14} /><span className="hidden sm:inline">Sign out</span></button></div></header><main className="animate-page-in mx-auto max-w-[1520px] px-4 py-7 pb-24 md:px-8 md:py-9">{renderView()}</main><nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-white/95 px-1 py-2 shadow-deep backdrop-blur md:hidden">{navItems.filter((item) => item.id !== 'admin' && canAccess(item) || item.id === 'admin' && session.isAdmin).slice(0, 5).map((item) => { const Icon = item.icon; return <button key={item.id} onClick={() => navigate(item.id)} className={`flex min-w-0 flex-col items-center gap-1 px-1 py-1 text-[9px] font-semibold ${view === item.id ? 'text-navy' : 'text-slate-400'}`}><Icon size={16} className={view === item.id ? 'text-gold' : ''} /><span className="truncate">{item.label.replace(' command center', '')}</span></button>; })}</nav></div></div>;
+  return <div className="min-h-screen bg-canvas">{idle.locked && session && <IdleLock session={session} onUnlock={async (password) => { await staffDay.unlock(password); idle.unlock(); }} onSignOut={() => void endSession()} />}<CheckOutDialog open={checkOutOpen} session={staffDay.record} busy={checkOutBusy} error={checkOutError} onCancel={() => setCheckOutOpen(false)} onConfirm={(note) => { setCheckOutOpen(false); void closeAndSignOut(note).then(() => undefined); }} />{greeting && <WelcomeBack name={greeting.name} onDone={() => setGreeting(null)} />}<BroadcastBubble />{session?.isAdmin && <AttendanceAlertToasts />}<div className={`fixed inset-0 z-30 bg-navy/40 transition md:hidden ${sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={() => setSidebarOpen(false)} /><aside className={`fixed inset-y-0 left-0 z-40 flex w-[260px] flex-col bg-navy text-white shadow-deep transition-transform md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}><div className="flex h-[86px] items-center border-b border-white/10 bg-white px-5"><img src="/brand/bkm-logo.png" alt="BKM Audit Tax Advisory" className="h-auto w-[150px]" /><button onClick={() => setSidebarOpen(false)} className="ml-auto text-slate-400 md:hidden"><X size={18} /></button></div><div className="mx-4 mt-5 flex items-center gap-2 rounded-md border border-gold/30 bg-gold/10 px-3 py-2 text-[10px] font-bold uppercase tracking-[0.12em] text-navy">Internal control room</div><WorkspaceSidebar view={view} navigate={navigate} canAccess={canAccess} isAdmin={session.isAdmin} /><div className="border-t border-white/10 p-4"><div className="flex w-full items-center gap-3 rounded-md p-2"><Avatar initials={session.initials} color="#f4b41b" size="sm" /><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-white">{session.name}</span><span className="block truncate text-[10px] text-white/50">{session.role}</span></span></div><div className="mt-3 flex justify-center border-t border-white/10 pt-3"><BuilderCredit tone="dark" /></div></div></aside><div className="md:pl-[260px]"><header className="sticky top-0 z-20 flex h-[78px] items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur md:px-8"><div className="flex items-center gap-3"><button onClick={() => setSidebarOpen(true)} className="text-navy md:hidden"><Menu size={20} /></button><div className="hidden items-center gap-2 text-xs text-slate-400 sm:flex"><span className="font-bold uppercase tracking-[0.12em] text-navy">BKM Associates</span><ChevronRight size={13} /><span>{navItems.find((item) => item.id === view)?.label}</span></div></div><div className="flex items-center gap-3"><div className="hidden items-center gap-2 text-[11px] text-slate-400 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Live workspace</div><NotificationCenter />{session?.isAdmin && <ApprovalToasts />}<button onClick={requestSignOut} className="flex h-9 items-center gap-2 rounded-md border border-line bg-white px-3 text-xs font-semibold text-navy hover:border-gold"><LogOut size={14} /><span className="hidden sm:inline">Sign out</span></button></div></header><main className="animate-page-in mx-auto max-w-[1520px] px-4 py-7 pb-24 md:px-8 md:py-9">{renderView()}</main><nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-white/95 px-1 py-2 shadow-deep backdrop-blur md:hidden">{navItems.filter((item) => item.id !== 'admin' && canAccess(item) || item.id === 'admin' && session.isAdmin).slice(0, 5).map((item) => { const Icon = item.icon; return <button key={item.id} onClick={() => navigate(item.id)} className={`flex min-w-0 flex-col items-center gap-1 px-1 py-1 text-[9px] font-semibold ${view === item.id ? 'text-navy' : 'text-slate-400'}`}><Icon size={16} className={view === item.id ? 'text-gold' : ''} /><span className="truncate">{item.label.replace(' command center', '')}</span></button>; })}</nav></div></div>;
 }

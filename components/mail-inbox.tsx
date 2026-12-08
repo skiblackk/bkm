@@ -204,9 +204,52 @@ export default function MailInbox({
     [connectionId, folder, page, searchTerm, onNeedsReconnect],
   );
 
+  /* A notification, a pop-up or a push all lead here with ?message=<gmail id>.
+   *
+   * Without this the alert was only half an alert: it named a message and then
+   * dropped the reader on a folder list to find it themselves. The id is read
+   * once on mount and kept in a ref so re-renders cannot re-trigger the open. */
+  const deepLinkMessage = useRef<string | null>(
+    typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('message'),
+  );
+
   // First paint pulls what is already stored, without spending provider quota.
   useEffect(() => {
     void fetchPage({ folder: 'inbox', page: 0, search: '' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionId]);
+
+  /* Open the message a notification pointed at.
+   *
+   * Fetched by name rather than looked up in the list, because the message is
+   * often somewhere the inbox view is not showing — it was found in Spam, or it
+   * was archived. Runs once; the ref is cleared before the work starts so a
+   * refresh cannot reopen what the reader has since closed.
+   */
+  useEffect(() => {
+    const wanted = deepLinkMessage.current;
+    if (!wanted) return;
+    deepLinkMessage.current = null;
+
+    void (async () => {
+      try {
+        const params = new URLSearchParams({ connectionId, folder: 'inbox', message: wanted });
+        const response = await fetch(`/api/mail/messages?${params.toString()}`, { cache: 'no-store' });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          setOpenError(payload.error ?? 'That message could not be opened.');
+          return;
+        }
+        const target = (payload.messages ?? [])[0] as MessageBox | undefined;
+        if (target) {
+          setMessages((current) => (current.some((item) => item.id === target.id) ? current : [target, ...current]));
+          void openMessage(target);
+        }
+      } catch {
+        setOpenError('The workspace could not be reached.');
+      }
+    })();
+    // One shot per mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionId]);
 

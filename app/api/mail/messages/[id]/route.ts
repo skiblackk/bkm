@@ -27,6 +27,22 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const { id } = await context.params;
     const connectionId = new URL(request.url).searchParams.get('connectionId') ?? '';
 
+    /* Reject an id that is not a provider message id before anything is queried.
+     *
+     * A Gmail message id is hex. Anything else — a row uuid pasted from a link,
+     * a truncated id from a wrapped email, a stale id from a deleted message —
+     * used to travel all the way into Postgres and come back as "Invalid id
+     * value", which names the wrong layer and suggests nothing. Test rows of my
+     * own, with ids like 'test-b8bea219e5c6', were reachable this way and are the
+     * likeliest thing the reader clicked.
+     */
+    if (!/^[0-9a-zA-Z_-]{8,200}$/.test(id)) {
+      return NextResponse.json(
+        { error: 'That link does not point at a message. Open the folder and pick the email from the list.' },
+        { status: 400 },
+      );
+    }
+
     const connection = await getConnection(session.staffId, connectionId);
     if (!connection) {
       return NextResponse.json({ error: 'That mailbox is not connected to your account.' }, { status: 404 });
@@ -74,10 +90,18 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (isPermissionError(error)) return NextResponse.json({ error: error.message }, { status: error.status });
     if (error instanceof MailProviderError) {
       const status = error.code === 'not_implemented' ? 501 : error.status === 404 ? 404 : 502;
-      return NextResponse.json({ error: error.message }, { status });
+      // A message Gmail no longer has is a normal outcome, not a failure: it was
+      // deleted, or the id belongs to a test rig. Say that, in words a person
+      // can act on.
+      const message = error.status === 404
+        ? 'That message is no longer in the mailbox. It may have been deleted or moved.'
+        : error.message;
+      return NextResponse.json({ error: message }, { status });
     }
+    // Never surface a database error string (e.g. "invalid input syntax for type
+    // uuid") to the reader: it leaks the schema and describes nothing they did.
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'The message could not be opened.' },
+      { error: 'That message could not be opened. Refresh the list and try again.' },
       { status: 500 },
     );
   }

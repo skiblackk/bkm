@@ -455,6 +455,26 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
         const shouldNotify = verdict.needsReply
           ? settings.notify_needs_reply
           : settings.notify_all_mail && important;
+        /* Where the alert should lead.
+         *
+         * A notification that says "reply needed" and then drops the reader on a
+         * folder list is only half an alert: they still have to find the message.
+         * The link carries both identifiers — the row uuid for related_id, which
+         * makes the notification joinable, and the Gmail id, which is what the
+         * provider API needs to open the body.
+         */
+        let storedId: string | null = null;
+        if (shouldNotify) {
+          const { data: storedRow } = await admin
+            .from('mail_messages')
+            .select('id')
+            .eq('connection_id', connection.id)
+            .eq('provider_message_id', providerMessageId)
+            .maybeSingle();
+          storedId = storedRow?.id ? String(storedRow.id) : null;
+        }
+        const deepLink = `/mail?message=${encodeURIComponent(providerMessageId)}${storedId ? `&id=${encodeURIComponent(storedId)}` : ''}`;
+
         if (shouldNotify) {
           await admin.from('notifications').insert({
             recipient_id: profileId,
@@ -464,13 +484,14 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
               ? `${message.fromName ?? message.fromAddress ?? 'New mail'} — reply needed`
               : `${message.fromName ?? message.fromAddress ?? 'New mail'}`,
             body: `${verdict.summary}${inSpam ? ' (found in Spam)' : inTrash ? ' (found in Trash)' : ''}${leave && verdict.needsReply ? ' Automatic reply sent.' : ''}`.slice(0, 500),
-            link_path: '/mail',
+            link_path: deepLink,
             related_type: 'mail',
-            // related_id is a uuid column, so a Gmail message id (a hex string)
-            // cannot go here. It was silently rejecting the whole insert — which
-            // is how a notification feature ends up with no notifications. The
-            // Gmail id goes in dedupe_key, which is text and unique, so it still
-            // prevents the same mail notifying twice.
+            // The row's own uuid, not the Gmail id: this column is a uuid, and a
+            // hex message id silently rejected the whole insert — which is how a
+            // notification feature ends up with no notifications. The Gmail id
+            // still travels in dedupe_key, which is text and unique, so the same
+            // message can never notify twice.
+            ...(storedId ? { related_id: storedId } : {}),
             dedupe_key: `mail-${providerMessageId}`,
           }).then((response) => {
             // Silently swallowing this is exactly how the bell ended up empty
@@ -481,7 +502,7 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
           const push = await sendPushToProfile(profileId, {
             title: verdict.needsReply ? `${message.fromName ?? message.fromAddress ?? 'New mail'} · reply needed` : 'New mail',
             body: verdict.summary,
-            linkPath: '/mail',
+            linkPath: deepLink,
             tag: `mail-${providerMessageId}`,
             category: verdict.needsReply ? 'mail_reply_needed' : 'mail_triage',
           }).catch(() => ({ sent: 0 }));
