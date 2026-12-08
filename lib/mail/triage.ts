@@ -3,6 +3,7 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { getConnection } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { getMessageBody, listMessages, sendMessage, validAddress, inboxVersion, MailProviderError } from '@/lib/mail/gmail';
+import { saveMessages } from '@/lib/mail/store';
 import { looksLikeBulk, triageMessage, type TriageVerdict } from '@/lib/mail/assistant';
 import { sendPushToProfile } from '@/lib/push';
 
@@ -213,6 +214,24 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
         accessToken: token.accessToken,
         folder: 'wide',
         maxResults: PER_MAILBOX_LIMIT,
+      });
+
+      /* Put what we just read into the store.
+       *
+       * Without this the sweep judged mail that existed nowhere the interface
+       * could see: a message rescued from Spam would be classified, notified
+       * about, and then be absent from the Needs reply list, because that list
+       * joins verdicts to stored messages. It is also why a newly arrived email
+       * only appeared after a manual refresh — the sweep had read it, but never
+       * written it down.
+       *
+       * Headers and snippets only, exactly like the folder sync: bodies are
+       * still fetched one at a time, by a person, when they open a message.
+       * This sits inside the unchanged-mailbox gate, so a quiet run still writes
+       * nothing at all.
+       */
+      await saveMessages(connection.id, page.messages).catch((error) => {
+        result.errors.push(`${connection.email_address}: could not store mail: ${error instanceof Error ? error.message : 'failed'}`);
       });
 
       const leave = settings.out_of_office_enabled ? await activeLeave(profileId, todayKey) : null;
