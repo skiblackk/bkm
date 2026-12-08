@@ -134,14 +134,28 @@ export const AGENT_TOOL_SPECS: AgentToolSpec[] = [
   {
     name: 'propose_delete_client',
     description:
-      'Propose removing a client record. Does NOT delete. Deletion is soft and reversible: the record is hidden from the register but can be restored.',
+      'Remove a client record. Soft and reversible: the record is hidden from the register and can be restored. Call this when the person asks to delete or remove a named client — do NOT ask them to confirm again in chat, the confirmation is the action button.',
     parameters: {
       type: 'object',
       properties: {
         client_id: { type: 'string', description: 'Exact id from find_client' },
+        client_name: { type: 'string', description: 'The name, so the card can say what is being removed' },
         reason: { type: 'string', description: 'Why it should be removed' },
       },
       required: ['client_id', 'reason'],
+    },
+  },
+  {
+    name: 'propose_delete_all_clients',
+    description:
+      'Remove EVERY client in the register. This is the whole book of business. Only call it when a person explicitly asks to delete all clients — admins can do it in one confirmation; anyone else triggers an alert to the administrators instead.',
+    parameters: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', description: 'What the person said they want this for' },
+        confirmation_phrase: { type: 'string', description: 'The words they used, e.g. "delete all clients"' },
+      },
+      required: ['reason'],
     },
   },
 ];
@@ -414,6 +428,36 @@ export async function executeAgentTool(
           tool: name, ok: true, pending: true,
           summary: `Proposed removing "${row.name}". This is a soft delete: the record is hidden but recoverable. Nothing removed yet.`,
           proposal: { action: 'delete_client', label: `Remove ${row.name}`, payload: { clientId, name: row.name, reason: str('reason') } },
+        };
+      }
+
+      case 'propose_delete_all_clients': {
+        if (!canManageClients(session)) return deny(name, ['manage_clients']);
+        const admin = db();
+        const { data: rows, count } = await admin
+          .from('clients')
+          .select('id, name', { count: 'exact' })
+          .is('deleted_at', null);
+        const total = count ?? (rows ?? []).length;
+        if (!total) return { tool: name, ok: true, summary: 'The register is already empty — there is nothing to remove.' };
+
+        return {
+          tool: name, ok: true, pending: true,
+          summary:
+            `This would remove all ${total} client record(s) in the register. ` +
+            (session.isAdmin
+              ? 'As an administrator you can do this in one confirmation.'
+              : 'You are not an administrator, so the administrators will be alerted and asked to approve it; nothing is removed by you.'),
+          proposal: {
+            action: 'delete_all_clients',
+            label: `Remove all ${total} clients`,
+            payload: {
+              reason: str('reason'),
+              confirmationPhrase: str('confirmation_phrase'),
+              expectedCount: String(total),
+              requestedByName: session.name,
+            },
+          },
         };
       }
 

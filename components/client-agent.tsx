@@ -65,11 +65,14 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
           role: message.role === 'user' ? 'user' as const : 'assistant' as const,
           content: message.content,
         })));
-        // A proposal that was waiting to be confirmed is still waiting.
+        // A proposal that was waiting to be confirmed is still waiting — but only
+        // the last one. Older cards in a reopened conversation describe turns that
+        // are already finished, and confirming one of those would write the wrong
+        // record.
         const pending = latest.messages
           .map((message: { metadata?: { proposal?: Proposal } | null }) => message.metadata?.proposal)
           .filter(Boolean) as Proposal[];
-        if (pending.length) setProposals(pending);
+        setProposals(pending.length ? [pending[pending.length - 1]] : []);
       }
     } catch {
       setAiReady(false);
@@ -130,7 +133,16 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
       }
       setMessages((items) => [...items, { role: 'assistant', content: payload.reply || 'I did not have a reply.' }]);
       if (payload.conversationId) setConversationId(payload.conversationId);
-      if (payload.proposals?.length) setProposals((items) => [...items, ...payload.proposals]);
+      /* Replace, never append.
+       *
+       * This was `[...items, ...payload.proposals]`, so every turn's card stayed on
+       * screen for good. After two turns there were two cards, the older one sat
+       * first, and pressing "Confirm and save" on what looked like the current
+       * proposal saved the earlier record instead — verified: a card reading
+       * "Mombasa Coastal Security" created "Nairobi Freight Logistics". A proposal
+       * is about the turn that produced it; when that turn is over it is stale.
+       */
+      setProposals(payload.proposals ?? []);
     } catch {
       setError('The agent could not be reached. Check the connection and try again.');
     } finally { setBusy(false); }
@@ -154,6 +166,9 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
       }
       setStatus((current) => ({ ...current, [key]: 'done' }));
       setNotice(payload.message ?? 'Saved.');
+      // The card is spent. Leaving it on screen invites a second click that would
+      // fail confusingly, or worse, a click meant for a newer card.
+      setProposals((items) => items.filter((item) => proposalKey(item) !== key));
       if (payload.undo) setUndo(payload.undo);
       setMessages((items) => [...items, { role: 'assistant', content: payload.message ?? 'Done.' }]);
       onChanged();

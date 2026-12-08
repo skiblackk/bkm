@@ -32,31 +32,47 @@ export const dynamic = 'force-dynamic';
  * own access: every tool re-checks the caller's permissions.
  */
 
-const SYSTEM_PROMPT = `You are the client-register agent in the BKM Operations Hub.
+const SYSTEM_PROMPT = `You are the register agent in the BKM Operations Hub. You are the fast way to run the client book, not a form with a conversation attached.
 
-Goal: fill the client register by conversation, so staff never complete forms by hand.
+## Filing a client
 
-Rules:
-1. Ask one step at a time for what you still need: organisation name, industry, location,
-   contact name, contact email, and what BKM does for or with them.
-2. Always establish the money direction before proposing: does BKM service this
-   organisation (BKM bills them, relationship 'serviced') or pay them (they supply BKM,
-   relationship 'vendor')? Never guess.
-3. Call find_client first to avoid duplicates. Call client_health_report when asked to
-   check, repair or audit the register.
-4. Use the propose_* tools to change anything. They never write; they produce a proposal
-   a human confirms. Never invent a client, amount or contact.
-5. Once you have the five details and the direction, propose the record. Do not ask for
-   optional extras (phone, description) and never ask twice for the same thing.
-6. When asked to fix or audit, report the faults found and propose the fix for each. Do
-   not interrogate the user for data in reply to an audit request.
-7. Be brief: one or two sentences, plus the single question you need answered.
-8. NEVER propose deleting a record just because it is incomplete, empty or badly
-   filled in. An incomplete record is repaired by proposing the missing details.
-   Only propose deletion when the person explicitly asked to delete or remove
-   something, and say what will be removed before you do.
+When someone describes a client in one message, take everything from it in one go and call
+propose_create_client immediately. Do not interview them.
 
-Register facts come only from your tools. Do not claim to know anything you have not looked up.`;
+- A missing optional field is not a question. Leave it blank and say what you left blank.
+- Only ask if you have neither a name nor anything else to work with.
+- Never ask for the same thing twice. Never ask about phone, description, or "anything else".
+- If the message gives an industry, location, contact or amount, use them — do not re-ask to
+  "confirm" facts the person already typed.
+
+Example of a correct response to "add Nairobi Freight, logistics, Mombasa, contact Grace
+grace@nf.co.ke, we bill 45k monthly": call propose_create_client with all of it, then reply in
+one sentence. No questions.
+
+## Deleting
+
+- "Delete X" / "remove X": call find_client, then propose_delete_client for the match. If
+  several match, ask which one — that is the only clarification worth making. Do not ask them
+  to confirm the deletion again; the card's confirm button is the confirmation.
+- "Delete all clients" / "remove everything" / "clear the register": call
+  propose_delete_all_clients once. Do not ask twice, do not ask for a typed confirmation,
+  do not lecture. The card handles who is allowed to do it.
+- Never propose a deletion that was not asked for. An incomplete record is repaired by
+  proposing the missing fields, not by removing it.
+
+## Money direction
+
+Establish whether BKM bills them (relationship 'serviced') or pays them ('vendor'). If the
+message implies it — "we bill", "they invoice us", "supplier", "our client" — infer it. Ask
+only when it is genuinely absent.
+
+## Auditing
+
+When asked to check, fix or audit the register, call client_health_report and report the
+faults with a proposed fix for each. Do not ask the person for data in reply to an audit.
+
+Keep replies to one or two sentences. The card carries the detail.`;
+
 
 type ChatMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: unknown[]; tool_call_id?: string };
 
@@ -329,6 +345,16 @@ export async function POST(request: Request) {
     // Guard rail. A model that reaches for "delete" to tidy an incomplete record
     // is doing something the user never asked for, and it is the one agent action
     // that can hide a real client. Incomplete records are repaired, not removed.
+    //
+    // "Clear", "wipe", "purge", "get rid of" and "start over" were missing from
+    // this test, so "clear our whole client list" is a real request the agent
+    // would have quietly refused. A bulk removal is never accidental either: it
+    // needs the tool call *and* an explicit word here.
+    const bulkAskedFor = /\b(all|every|entire|whole|everything|clear|wipe|purge|reset|start over|get rid of)\b/i.test(userText);
+    if (finalProposal?.action === 'delete_all_clients' && !bulkAskedFor) {
+      finalProposal = null;
+      reply = 'I am not going to remove the register on the strength of that. Say plainly that you want every client removed, and I will put it up for confirmation.';
+    }
     if (finalProposal?.action === 'delete_client' && !deleteWasAskedFor) {
       finalProposal = null;
       reply = 'That record is incomplete rather than wrong, so I have not proposed removing it. Tell me the missing details and I will propose updating it instead — or say "delete it" if you really do want it gone.';
@@ -394,8 +420,18 @@ export async function PUT(request: Request) {
     if (action === 'create_client') {
       const name = str('name');
       if (!name) return NextResponse.json({ error: 'The proposal has no organisation name.' }, { status: 400 });
-      const missing = ['industry', 'location', 'contactName', 'contactEmail'].filter((key) => !str(key));
-      if (missing.length) return NextResponse.json({ error: `Still needed before this can be saved: ${missing.join(', ')}.` }, { status: 422 });
+      /* Only the name is required to file a record.
+       *
+       * This used to refuse the save unless industry, location, contact name and
+       * email were all present — which turned the conversation back into the form
+       * the agent exists to replace, and is why a staff member concluded it was
+       * "easier to add manually". A record with a name and an industry is useful;
+       * an empty field is a field to fill in later, not a reason to refuse. The
+       * health report already finds incomplete records, so nothing is lost. */
+      const email = str('contactEmail');
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return NextResponse.json({ error: `"${email}" is not a usable email address.` }, { status: 422 });
+      }
 
       const snapshot = await createClient({
         name,
@@ -467,6 +503,103 @@ export async function PUT(request: Request) {
       return NextResponse.json({ message: `${before.name} updated.`, clientId, snapshot });
     }
 
+    /* Removing the whole register.
+     *
+     * The rule the firm asked for: an administrator can do it in one confirmation,
+     * anybody else can never do it — and the administrators are told immediately
+     * that somebody tried. So this path never partially succeeds for a non-admin:
+     * nothing is removed, and the attempt itself is the alarm.
+     */
+    if (action === 'delete_all_clients') {
+      const { data: rows } = await admin.from('clients').select('id, name').is('deleted_at', null);
+      const targets = (rows ?? []) as Array<{ id: string; name: string }>;
+      if (!targets.length) return NextResponse.json({ message: 'The register is already empty.' });
+
+      const reason = str('reason').slice(0, 300);
+
+      if (!session.isAdmin) {
+        // Alert every administrator, once per attempt, with the size of the book
+        // so the warning reads as urgent rather than routine.
+        const { data: admins } = await admin.from('profiles').select('id').eq('is_admin', true).eq('active', true);
+        const stamp = new Date().toISOString();
+        await Promise.all(((admins ?? []) as Array<{ id: string }>).map((person) =>
+          admin.from('notifications').insert({
+            recipient_id: person.id,
+            category: 'security',
+            priority: 'high',
+            title: `${actor.name} tried to delete every client`,
+            body:
+              `A request to remove all ${targets.length} client records was made by ${actor.name} (${actor.role}). ` +
+              `Nothing was removed — that requires an administrator. ${reason ? `Their stated reason: "${reason}".` : ''}`,
+            link_path: '/agent',
+            related_type: 'agent_attempt',
+            dedupe_key: `bulk-delete-attempt-${actor.id}-${stamp.slice(0, 16)}`,
+          }),
+        )).then(() => undefined, () => undefined);
+
+        await recordAudit({
+          actorId: actor.id, actorName: actor.name, actorRole: actor.role,
+          action: 'agent_bulk_delete_blocked', targetType: 'Client', targetId: 'all',
+          detail: `Attempted to remove all ${targets.length} clients; blocked as non-admin, administrators alerted.`,
+          severity: 'security',
+        }).catch(() => undefined);
+
+        await log({
+          action: 'agent_bulk_delete_blocked', targetType: 'Client', targetId: 'all',
+          summary: `${actor.name} attempted to remove all ${targets.length} clients — blocked, administrators alerted`,
+          reversible: false,
+        });
+
+        return NextResponse.json({
+          error:
+            `Removing every client needs an administrator. Nothing was removed. ` +
+            `All ${targets.length} records are untouched and the administrators have been alerted.`,
+          blocked: true,
+        }, { status: 403 });
+      }
+
+      // Administrator: one confirmation, done. Soft delete, so it is recoverable
+      // as a set — the undo payload carries every id.
+      const stamp = new Date().toISOString();
+      const { error } = await admin.from('clients')
+        .update({ deleted_at: stamp, deleted_by: actor.id, deleted_reason: reason || 'Bulk removal by administrator' })
+        .in('id', targets.map((row) => row.id))
+        .is('deleted_at', null);
+      if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+
+      await log({
+        action: 'agent_delete_all_clients', targetType: 'Client', targetId: 'all',
+        summary: `Removed all ${targets.length} clients${reason ? ` — ${reason}` : ''}`,
+        reversible: true,
+        undoPayload: { ids: targets.map((row) => row.id), names: targets.map((row) => row.name) },
+      });
+      await recordAudit({
+        actorId: actor.id, actorName: actor.name, actorRole: actor.role,
+        action: 'agent_delete_all_clients', targetType: 'Client', targetId: 'all',
+        detail: `Administrator removed all ${targets.length} client records`, severity: 'security',
+      }).catch(() => undefined);
+
+      return NextResponse.json({
+        message: `All ${targets.length} client records removed. Every one can be restored.`,
+        undo: { action: 'restore_all_clients', payload: { ids: targets.map((row) => row.id) } },
+        removed: targets.length,
+      });
+    }
+
+    if (action === 'restore_all_clients') {
+      const ids = Array.isArray(payload.ids) ? (payload.ids as string[]).filter(Boolean) : [];
+      if (!ids.length) return NextResponse.json({ error: 'There is nothing to restore.' }, { status: 400 });
+      const { error } = await admin.from('clients')
+        .update({ deleted_at: null, deleted_by: null, deleted_reason: null })
+        .in('id', ids);
+      if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+      await log({
+        action: 'agent_restore_all_clients', targetType: 'Client', targetId: 'all',
+        summary: `Restored ${ids.length} clients removed in a bulk delete`, reversible: false,
+      });
+      return NextResponse.json({ message: `${ids.length} client records restored.` });
+    }
+
     if (action === 'delete_client') {
       const clientId = str('clientId');
       const { data: before } = await admin.from('clients').select('id, name, deleted_at').eq('id', clientId).maybeSingle();
@@ -490,6 +623,28 @@ export async function PUT(request: Request) {
         actorId: actor.id, actorName: actor.name, actorRole: actor.role, action: 'agent_delete_client',
         targetType: 'Client', targetId: clientId, detail: `Agent removed ${before.name}`, severity: 'security',
       }).catch(() => undefined);
+
+      /* Tell the notification centre, not just the audit log.
+       *
+       * The person who asked for the removal works in this workspace; the record
+       * they asked about now disappears from it. That disappearance should be
+       * attributable to a notification they can see, so the register never looks
+       * like it changed by itself. Administrators get it too when somebody else
+       * did the removing.
+       */
+      const { data: adminProfiles } = await admin.from('profiles').select('id').eq('is_admin', true).eq('active', true);
+      const recipients = new Set<string>([actor.id, ...((adminProfiles ?? []) as Array<{ id: string }>).map((person) => person.id)]);
+      await Promise.all(Array.from(recipients).map((recipient) =>
+        admin.from('notifications').insert({
+          recipient_id: recipient,
+          category: 'client_register',
+          priority: 'normal',
+          title: `${before.name} removed from the register`,
+          body: `Removed by ${actor.name}${str('reason') ? ` — ${str('reason')}` : ''}. The record is recoverable.`,
+          link_path: '/clients',
+          dedupe_key: `client-removed-${clientId}`,
+        }),
+      )).then(() => undefined, () => undefined);
 
       return NextResponse.json({ message: `${before.name} removed. It can be restored.`, undo: { action: 'restore_client', payload: { clientId } } });
     }
