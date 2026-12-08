@@ -40,8 +40,8 @@ export async function POST(request: Request) {
     spamCount: spam.length,
     trashCount: trash.length,
     wideCount: wide.length,
-    spamReachableFromWide: spam.filter((id) => wide.includes(id)).length,
-    trashReachableFromWide: trash.filter((id) => wide.includes(id)).length,
+    spamReachableFromWide: spam.filter((id: string) => wide.includes(id)).length,
+    trashReachableFromWide: trash.filter((id: string) => wide.includes(id)).length,
     spamSample: await Promise.all(spam.slice(0, 4).map(labelsOf)),
     trashSample: await Promise.all(trash.slice(0, 3).map(labelsOf)),
   });
