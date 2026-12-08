@@ -46,7 +46,7 @@ propose_create_client immediately. Do not interview them.
 - Never ask for the same thing twice. Never ask about phone, description, or "anything else".
 - If the message gives an industry, location, contact or amount, use them — do not re-ask to
   "confirm" facts the person already typed.
-- The \`required\` list on the tool is a minimum, not a checklist. Contact fields being empty is
+- The required list on the tool is a minimum, not a checklist. Contact fields being empty is
   normal and must never stop you from proposing.
 
 Example of a correct response to "add Nairobi Freight, logistics, Mombasa, contact Grace
