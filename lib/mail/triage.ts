@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { getConnection } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
-import { getMessageBody, listMessages, sendMessage, validAddress, MailProviderError } from '@/lib/mail/gmail';
+import { getMessageBody, listMessages, sendMessage, validAddress, inboxVersion, MailProviderError } from '@/lib/mail/gmail';
 import { looksLikeBulk, triageMessage, type TriageVerdict } from '@/lib/mail/assistant';
 import { sendPushToProfile } from '@/lib/push';
 
@@ -34,6 +34,10 @@ export type SweepResult = {
   drafts: number;
   outOfOffice: number;
   budgetExhausted: boolean;
+  /** Mailboxes whose history id had not changed, so nothing was fetched. */
+  skippedUnchanged: number;
+  /** Real messages found in Spam or Trash that the firm should answer. */
+  rescued: number;
   errors: string[];
 };
 
@@ -145,7 +149,7 @@ export function outOfOfficeText(input: {
 export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepResult> {
   const result: SweepResult = {
     connections: 0, triaged: 0, skippedBulk: 0, notified: 0, drafts: 0, outOfOffice: 0,
-    budgetExhausted: false, errors: [],
+    budgetExhausted: false, skippedUnchanged: 0, rescued: 0, errors: [],
   };
 
   const admin = createSupabaseAdminClient();
@@ -174,48 +178,77 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
       if (!resolved) continue;
 
       const token = await getAccessToken(profileId, connection.id, { request: new Request('https://internal/triage') });
-      if (!token.ok) {
-        // A dead credential is not an error worth shouting about here; the mail
-        // screen already tells the employee to reconnect.
+      if (!token.ok) continue;
+
+      /* ---- Step 0: has anything changed at all? ----------------------------
+       * One tiny call. If Gmail's history id is the one we saw last time, there
+       * is nothing new and this mailbox costs us almost nothing this run. Before
+       * this, every sweep listed and fetched fifteen messages whether or not a
+       * single email had arrived — which is precisely the waste the employee
+       * asked to avoid.
+       */
+      const version = await inboxVersion({ provider: resolved.provider, accessToken: token.accessToken }).catch(() => null);
+      const { data: stateRow } = await admin
+        .from('mail_sync_state')
+        .select('triage_version')
+        .eq('connection_id', connection.id)
+        .maybeSingle();
+
+      // Its own column, not mail_sync_state.cursor: that one belongs to the
+      // folder sync the inbox screen depends on, and sharing it would mean each
+      // consumer overwriting the other's idea of where it got to.
+      const lastVersion = (stateRow?.triage_version as string | null) ?? null;
+      if (version && lastVersion && version === lastVersion) {
+        result.skippedUnchanged += 1;
         continue;
       }
 
-      // 1. What has arrived.
+      /* ---- Step 1: what is here. ------------------------------------------
+       * The "wide" scope, not INBOX: Gmail's filters can put a client's email in
+       * Spam, a swipe can archive it, and a rule can file it. Reading only the
+       * inbox answers a different question from the one being asked.
+       */
       const page = await listMessages({
         provider: resolved.provider,
         accessToken: token.accessToken,
-        folder: 'inbox',
+        folder: 'wide',
         maxResults: PER_MAILBOX_LIMIT,
       });
 
       const leave = settings.out_of_office_enabled ? await activeLeave(profileId, todayKey) : null;
+      // Loud mail is triaged after quiet mail. If the budget runs out mid-run, it
+      // should run out on a newsletter rather than on the client email that
+      // arrived at the same time.
+      const ordered = [...(page.messages ?? [])].sort((a, b) => Number(a.isUnread === false) - Number(b.isUnread === false));
 
-      for (const message of page.messages ?? []) {
-        // Only mail they have not read. An email they have already opened is not
-        // news, and notifying about it is how a notification system loses trust.
-        if (!message.isUnread) continue;
-
+      for (const message of ordered) {
         const providerMessageId = message.providerMessageId;
 
-        // Already judged? Then this run has nothing to say about it.
         const { data: existing } = await admin
           .from('mail_triage')
-          .select('id, needs_reply, draft_id, notified_at')
+          .select('id')
           .eq('connection_id', connection.id)
           .eq('provider_message_id', providerMessageId)
           .maybeSingle();
         if (existing) continue;
 
-        /* ---- 2. Bulk mail, decided without the model. ---- */
-        if (looksLikeBulk({ fromAddress: message.fromAddress, subject: message.subject, labels: message.labels ?? [] })) {
+        // Exclude the employee's own address: a message "from" them is either
+        // something they sent or a loop, and neither needs a reply from them.
+        if (message.fromAddress && message.fromAddress.toLowerCase() === resolved.emailAddress.toLowerCase()) continue;
+
+        const inTrash = (message.labels ?? []).includes('TRASH');
+        const inSpam = (message.labels ?? []).includes('SPAM');
+
+        /* ---- Step 2: bulk, settled without the model. ---- */
+        const bulk = message.subject && message.subject.trim().length > 0
+          && !inSpam && !inTrash
+          && looksLikeBulk({ fromAddress: message.fromAddress, subject: message.subject, labels: message.labels ?? [] });
+
+        if (bulk) {
           result.skippedBulk += 1;
           await admin.from('mail_triage').insert({
-            connection_id: connection.id,
-            profile_id: profileId,
-            provider_message_id: providerMessageId,
-            needs_reply: false,
-            category: 'marketing',
-            priority: 'Low',
+            connection_id: connection.id, profile_id: profileId, provider_message_id: providerMessageId,
+            needs_reply: false, category: 'marketing', priority: 'Low',
             summary: 'Bulk or automated mail, skipped without using the model.',
             reason: 'Matched the cheap pre-filter: promotional label, no-reply sender or newsletter wording.',
             model: 'pre-filter',
@@ -223,25 +256,31 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
           continue;
         }
 
-        /* ---- 3. Ask the model. ---- */
+        /* ---- Step 3: the model. ---- */
         if (modelCalls >= MAX_MODEL_CALLS_PER_RUN) {
           result.budgetExhausted = true;
           break;
         }
 
         let verdict: TriageVerdict;
+        let body;
         try {
-          const body = await getMessageBody({
+          body = await getMessageBody({
             provider: resolved.provider,
             accessToken: token.accessToken,
             messageId: providerMessageId,
           });
           modelCalls += 1;
+          // A message with no subject is passed through with an explicit marker
+          // rather than an empty field, so the model reads it as "this email has
+          // no subject line" instead of as missing input.
           verdict = await triageMessage({
-            subject: body.subject,
+            subject: body.subject && body.subject.trim() ? body.subject : '(no subject)',
             fromName: body.fromName,
             fromAddress: body.fromAddress,
-            body: body.textBody || body.subject || '',
+            body: body.textBody || '(this message has no readable text body)',
+            inTrash,
+            inSpam,
           });
         } catch (error) {
           result.errors.push(`${connection.email_address}: ${error instanceof Error ? error.message : 'triage failed'}`);
@@ -249,81 +288,90 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
         }
 
         result.triaged += 1;
+        // A real person's message in Spam or Trash that the firm should answer is
+        // the single most valuable thing this feature can surface. Count it.
+        if ((inTrash || inSpam) && verdict.needsReply) result.rescued += 1;
 
-        /* ---- 4. Record it. ---- */
         await admin.from('mail_triage').insert({
-          connection_id: connection.id,
-          profile_id: profileId,
-          provider_message_id: providerMessageId,
-          needs_reply: verdict.needsReply,
-          category: verdict.category,
-          priority: verdict.priority,
-          summary: verdict.summary,
-          reason: verdict.reason,
-          model: verdict.model,
+          connection_id: connection.id, profile_id: profileId, provider_message_id: providerMessageId,
+          needs_reply: verdict.needsReply, category: verdict.category, priority: verdict.priority,
+          summary: verdict.summary, reason: verdict.reason, model: verdict.model,
         });
 
-        /* ---- Out of office: only for mail that needs a reply, only for a ----
-         * person who opted in, and only once per correspondent. */
+        /* ---- Out of office. ---- */
         if (leave && verdict.needsReply && message.fromAddress && validAddress(message.fromAddress)) {
-          const already = await admin
-            .from('mail_out_of_office')
-            .select('id')
-            .eq('profile_id', profileId)
-            .eq('connection_id', connection.id)
-            .eq('recipient_hash', hashAddress(message.fromAddress))
-            .maybeSingle();
+          const already = await admin.from('mail_out_of_office').select('id')
+            .eq('profile_id', profileId).eq('connection_id', connection.id)
+            .eq('recipient_hash', hashAddress(message.fromAddress)).maybeSingle();
 
           if (!already.data) {
             try {
               const { data: profile } = await admin.from('profiles').select('full_name').eq('id', profileId).maybeSingle();
               const senderName = profile?.full_name ?? 'A BKM team member';
-
               await sendMessage({
-                provider: resolved.provider,
-                accessToken: token.accessToken,
+                provider: resolved.provider, accessToken: token.accessToken,
                 from: { name: senderName, address: resolved.emailAddress },
                 message: {
                   to: [message.fromAddress],
                   subject: `Automatic reply: ${message.subject ?? 'your message'}`.slice(0, 180),
                   text: outOfOfficeText({ senderName, endsOn: leave.endsOn, custom: settings.out_of_office_message }),
-                  inReplyTo: null,
-                  references: null,
+                  inReplyTo: null, references: null,
                 },
               });
-
               await admin.from('mail_out_of_office').insert({
-                profile_id: profileId,
-                connection_id: connection.id,
-                recipient_hash: hashAddress(message.fromAddress),
-                leave_request_id: leave.requestId,
+                profile_id: profileId, connection_id: connection.id,
+                recipient_hash: hashAddress(message.fromAddress), leave_request_id: leave.requestId,
               });
               result.outOfOffice += 1;
             } catch (error) {
-              // A refused auto-reply must never stop the notification below.
               result.errors.push(`out-of-office to ${message.fromAddress}: ${error instanceof Error ? error.message : 'failed'}`);
             }
           }
         }
 
-        /* ---- Notify. ---- */
+        /* ---- Step 4: tell them, in two places. ----------------------------
+         * A push notification can only reach a device that granted permission
+         * and kept the browser installed. The in-app row always lands, so the
+         * bell is correct even when the desktop alert is not — and a mail screen
+         * that says nothing happened when something did is the exact complaint
+         * this is fixing.
+         */
         const shouldNotify = verdict.needsReply ? settings.notify_needs_reply : settings.notify_all_mail;
         if (shouldNotify) {
-          const leaveNote = leave && verdict.needsReply ? ' Automatic reply sent.' : '';
-          const push = await sendPushToProfile(profileId, {
+          await admin.from('notifications').insert({
+            recipient_id: profileId,
+            category: verdict.needsReply ? 'mail_reply_needed' : 'mail_triage',
+            priority: verdict.priority === 'Urgent' ? 'high' : verdict.priority === 'High' ? 'normal' : 'low',
             title: verdict.needsReply
-              ? `${message.fromName ?? message.fromAddress ?? 'New mail'} · reply needed`
+              ? `${message.fromName ?? message.fromAddress ?? 'New mail'} — reply needed`
               : `${message.fromName ?? message.fromAddress ?? 'New mail'}`,
-            body: `${verdict.summary}${leaveNote}`,
+            body: `${verdict.summary}${inSpam ? ' (found in Spam)' : inTrash ? ' (found in Trash)' : ''}${leave && verdict.needsReply ? ' Automatic reply sent.' : ''}`.slice(0, 500),
+            link_path: '/mail',
+            related_type: 'mail',
+            related_id: providerMessageId,
+            dedupe_key: `mail-${providerMessageId}`,
+          }).then(() => undefined, () => undefined);
+
+          const push = await sendPushToProfile(profileId, {
+            title: verdict.needsReply ? `${message.fromName ?? message.fromAddress ?? 'New mail'} · reply needed` : 'New mail',
+            body: verdict.summary,
             linkPath: '/mail',
             tag: `mail-${providerMessageId}`,
             category: verdict.needsReply ? 'mail_reply_needed' : 'mail_triage',
           }).catch(() => ({ sent: 0 }));
-
           if (push.sent > 0) result.notified += 1;
+
           await admin.from('mail_triage').update({ notified_at: new Date().toISOString() })
             .eq('connection_id', connection.id).eq('provider_message_id', providerMessageId);
         }
+      }
+
+      /* ---- Remember where we got to. ---- */
+      if (version) {
+        await admin.from('mail_sync_state').upsert(
+          { connection_id: connection.id, triage_version: version },
+          { onConflict: 'connection_id' },
+        ).then(() => undefined, () => undefined);
       }
     } catch (error) {
       if (error instanceof MailProviderError && error.status === 401) continue;

@@ -307,6 +307,14 @@ export async function triageMessage(input: {
   body: string;
   /** Known client addresses, so the model weights them correctly. */
   knownClients?: string[];
+  /**
+   * Where the message was found. A real person's email sitting in Spam or Trash
+   * is often the most important thing in the mailbox, so the model is told —
+   * otherwise it judges the content alone and may dismiss a client's urgent
+   * question because the wording happens to look like bulk mail.
+   */
+  inTrash?: boolean;
+  inSpam?: boolean;
 }): Promise<TriageVerdict> {
   const { data, model } = await askJson<Omit<TriageVerdict, 'model'>>({
     system: [
@@ -336,6 +344,8 @@ export async function triageMessage(input: {
     user: [
       `From: ${input.fromName ?? ''} <${input.fromAddress ?? 'unknown'}>`,
       `Subject: ${input.subject ?? '(no subject)'}`,
+      input.inSpam ? 'NOTE: this message is sitting in the Spam folder. Judge it on its content; if it is a genuine message from a person that needs an answer, say so.' : '',
+      input.inTrash ? 'NOTE: this message is sitting in the Trash folder. Judge it on its content; if it is a genuine message from a person that needs an answer, say so.' : '',
       input.knownClients?.length ? `Known client addresses at this firm: ${input.knownClients.slice(0, 40).join(', ')}` : '',
       '',
       trim(input.body, 4000),

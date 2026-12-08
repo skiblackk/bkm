@@ -79,12 +79,19 @@ export default function AttendanceAlertToasts() {
       if (!response.ok) return;
       const payload = (await response.json()) as { notifications?: Notification[] };
       if (!ready.current) return;
+      // Mail toasts are included here rather than in a second poller: two
+      // components polling the same endpoint is twice the requests for the same
+      // answer, and the employee asked for this to stay light. Mail needs reply
+      // is prioritised in the ordering below so it is not pushed out by routine
+      // attendance reminders.
+      const WANTED = new Set(['Attendance', 'mail_reply_needed', 'mail_triage']);
       const fresh = (payload.notifications ?? []).filter(
-        (item) => item.category === 'Attendance' && !seen.current.has(item.id),
+        (item) => WANTED.has(item.category) && !seen.current.has(item.id),
       );
       if (!fresh.length) return;
       // newest first, and never flood the screen
-      const ordered = fresh.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const weight = (item: Notification) => (item.category === 'mail_reply_needed' ? 0 : 1);
+      const ordered = fresh.sort((a, b) => weight(a) - weight(b) || b.createdAt.localeCompare(a.createdAt));
       for (const item of ordered) seen.current.add(item.id);
       writeSeen(seen.current);
       setToasts((current) => [...current, ...ordered.filter((item) => !current.some((toast) => toast.id === item.id))].slice(0, MAX_TOASTS));

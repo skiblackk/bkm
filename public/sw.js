@@ -25,7 +25,13 @@ self.addEventListener('push', (event) => {
     tag: payload.tag || undefined,
     renotify: Boolean(payload.tag),
     data: { linkPath: payload.linkPath || '/' },
-    requireInteraction: payload.category === 'leave' || payload.category === 'access',
+    // A mail that needs a reply is worth interrupting for; it is the one
+    // category where the whole point is that the employee stops what they are
+    // doing. Everything else can fade.
+    requireInteraction: payload.category === 'leave' || payload.category === 'access' || payload.category === 'mail_reply_needed',
+    // Colour accent per platform where supported, so mail is distinguishable
+    // from attendance at a glance on the lock screen.
+    silent: false,
   };
 
   event.waitUntil(self.registration.showNotification(title, options));

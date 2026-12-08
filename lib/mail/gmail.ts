@@ -14,6 +14,17 @@
 
 export type MailFolder = 'inbox' | 'sent' | 'drafts' | 'starred' | 'archived';
 
+/**
+ * Where to look for mail that might matter.
+ *
+ * The assistant cannot rely on Gmail's routing. A client's message can land in
+ * Spam because of a filter nobody remembers making, be archived by a mobile
+ * swipe, or be filed by a rule. If the assistant only reads INBOX it is
+ * answering a different question from the one being asked — "what needs me"
+ * rather than "what is in my inbox".
+ */
+export type MailScope = 'inbox' | 'wide';
+
 export type NormalizedMessage = {
   providerMessageId: string;
   providerThreadId: string;
@@ -155,7 +166,13 @@ function toNormalized(message: GmailMessage, folder: MailFolder): NormalizedMess
 }
 
 /** Gmail query for a folder. Search text is ANDed in front of it. */
-export function gmailFolderQuery(folder: MailFolder, search?: string): { labelIds?: string[]; q?: string } {
+export function gmailFolderQuery(folder: MailFolder | MailScope, search?: string): { labelIds?: string[]; q?: string } {
+  if (folder === 'wide') {
+    // One query instead of four listings. `-in:chats` drops Google Chat
+    // transcripts, which are not email; `-in:sent -in:drafts` keeps the sweep
+    // from triaging its own outbound mail, which would be a loop.
+    return { q: ['-in:chats -in:sent -in:drafts', (search ?? '').trim()].filter(Boolean).join(' ') };
+  }
   const term = (search ?? '').trim();
   const base: Record<MailFolder, { labelIds?: string[]; q?: string }> = {
     inbox: { labelIds: ['INBOX'] },
@@ -208,7 +225,7 @@ async function gmailFetch<T>(
 export async function listMessages(input: {
   provider: 'google' | 'microsoft';
   accessToken: string;
-  folder: MailFolder;
+  folder: MailFolder | MailScope;
   search?: string;
   pageToken?: string | null;
   maxResults?: number;
@@ -246,7 +263,7 @@ export async function listMessages(input: {
         const query = new URLSearchParams({ format: 'metadata' });
         ['Subject', 'From', 'To', 'Cc', 'Date'].forEach((name) => query.append('metadataHeaders', name));
         const full = await gmailFetch<GmailMessage>(`${GMAIL}/messages/${id}?${query.toString()}`, input.accessToken);
-        return toNormalized(full, input.folder);
+        return toNormalized(full, input.folder === 'wide' ? 'inbox' : input.folder);
       }),
     );
     messages.push(...settled);
@@ -552,4 +569,21 @@ export async function deleteDraft(input: {
 }): Promise<void> {
   if (input.provider !== 'google') return;
   await gmailFetch<void>(`${GMAIL}/drafts/${encodeURIComponent(input.draftId)}`, input.accessToken, { method: 'DELETE' });
+}
+
+/**
+ * Asks Gmail "has anything changed?" without asking "what".
+ *
+ * The full listing this replaces costs 20 quota units per message. Polling that
+ * every five minutes spends quota on answers that are almost always "nothing
+ * happened" — and the employee asked for this to stay light on the CPU. This
+ * costs almost nothing and lets a sweep skip the expensive call entirely.
+ */
+export async function inboxVersion(input: {
+  provider: 'google' | 'microsoft';
+  accessToken: string;
+}): Promise<string | null> {
+  if (input.provider !== 'google') return null;
+  const profile = await gmailFetch<{ historyId?: string }>(`${GMAIL}/profile`, input.accessToken);
+  return profile.historyId ?? null;
 }
