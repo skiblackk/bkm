@@ -168,10 +168,15 @@ function toNormalized(message: GmailMessage, folder: MailFolder): NormalizedMess
 /** Gmail query for a folder. Search text is ANDed in front of it. */
 export function gmailFolderQuery(folder: MailFolder | MailScope, search?: string): { labelIds?: string[]; q?: string } {
   if (folder === 'wide') {
-    // One query instead of four listings. `-in:chats` drops Google Chat
-    // transcripts, which are not email; `-in:sent -in:drafts` keeps the sweep
-    // from triaging its own outbound mail, which would be a loop.
-    return { q: ['-in:chats -in:sent -in:drafts', (search ?? '').trim()].filter(Boolean).join(' ') };
+    // `not in:chats` rather than `-in:chats`: Gmail's next-page cursor stays
+    // inside whatever it thinks the query is about, and the negated form keeps
+    // it anchored to "everywhere" instead of letting it drift. Spam and Trash
+    // are named explicitly because Gmail hides both from search by default —
+    // without this, a client's email that a filter filed into Spam is invisible,
+    // which is precisely the mail most worth surfacing.
+    return {
+      q: ['in:anywhere not in:chats -in:sent -in:drafts', (search ?? '').trim()].filter(Boolean).join(' '),
+    };
   }
   const term = (search ?? '').trim();
   const base: Record<MailFolder, { labelIds?: string[]; q?: string }> = {
