@@ -34,9 +34,18 @@ import {
 
 export type Folder = 'inbox' | 'sent' | 'drafts' | 'starred' | 'archived';
 
+type TriageVerdictView = {
+  needsReply: boolean;
+  category: string;
+  priority: string;
+  summary: string | null;
+};
+
 type MessageBox = {
   id: string;
   threadId: string;
+  /** The assistant's verdict, null until the sweep has reached this message. */
+  triage?: TriageVerdictView | null;
   subject: string | null;
   from: string | null;
   fromAddress: string | null;
@@ -123,6 +132,16 @@ export default function MailInbox({
   const [draftGoal, setDraftGoal] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
   const [drafted, setDrafted] = useState<{ subject: string; text: string; recipient: string; model: string } | null>(null);
+  // The send confirmation. Editing is allowed here precisely because a model
+  // wrote the first version: the last human to touch the text is the one whose
+  // name is on it, and that should be true all the way to the outbox.
+  const [sendOpen, setSendOpen] = useState(false);
+  const [sendTo, setSendTo] = useState('');
+  const [sendSubject, setSendSubject] = useState('');
+  const [sendText, setSendText] = useState('');
+  const [sendBusy, setSendBusy] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const [sentOk, setSentOk] = useState('');
   const [open, setOpen] = useState<FullMessage | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState('');
@@ -471,6 +490,18 @@ export default function MailInbox({
                           <span className={`min-w-0 flex-1 truncate text-[11.5px] ${message.isUnread ? 'font-bold text-navy' : 'font-semibold text-slate-700'}`}>
                             {message.from ?? message.fromAddress ?? 'Unknown sender'}
                           </span>
+                          {message.triage?.needsReply && (
+                            /* The one badge that matters in a list: this will go
+                               unanswered if you do nothing. Coloured by priority
+                               so an urgent client question is distinguishable
+                               from a routine one at a glance. */
+                            <span className={`shrink-0 rounded px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wide ${
+                              message.triage.priority === 'Urgent' ? 'bg-rose-100 text-rose-700'
+                              : message.triage.priority === 'High' ? 'bg-amber-100 text-amber-800'
+                              : 'bg-navy/10 text-navy'}`}>
+                              Reply
+                            </span>
+                          )}
                           <span className="shrink-0 text-[9.5px] text-slate-400">{relativeDate(message.date)}</span>
                         </span>
                         <span className={`mt-0.5 block truncate text-[11.5px] ${message.isUnread ? 'font-semibold text-navy' : 'text-slate-600'}`}>
@@ -700,9 +731,25 @@ export default function MailInbox({
                           </p>
                           <p className="mt-1 text-[10.5px] font-semibold text-teal-900">{drafted.subject}</p>
                           <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-[10.5px] leading-5 text-teal-800">{drafted.text}</p>
-                          <p className="mt-1.5 text-[9.5px] leading-4 text-teal-700">
-                            Open Gmail to read it properly and send it yourself. This screen cannot send it.
-                          </p>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSendTo(drafted.recipient);
+                                setSendSubject(drafted.subject);
+                                setSendText(drafted.text);
+                                setSendError('');
+                                setSentOk('');
+                                setSendOpen(true);
+                              }}
+                              className="rounded-md bg-navy px-2.5 py-1.5 text-[10px] font-bold text-white"
+                            >
+                              Review and send
+                            </button>
+                            <span className="text-[9.5px] leading-4 text-teal-700">
+                              Opens the message so you can read and change it before it leaves.
+                            </span>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -713,6 +760,101 @@ export default function MailInbox({
           </div>
         </div>
       </section>
+
+      {/* ---- Review before sending ----------------------------------------
+          Deliberately a full modal with editable fields rather than a "Send"
+          button on the draft card. A confirmation you can click without reading
+          is not a confirmation; this one puts the message in front of you and
+          makes the recipient an explicit field you can see. */}
+      {sendOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy/40 p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-line bg-white p-5 shadow-xl">
+            <h2 className="text-sm font-semibold text-navy">Send this message?</h2>
+            <p className="mt-1 text-[11px] leading-5 text-slate-500">
+              This leaves your mailbox as you, and cannot be recalled. Read it first.
+            </p>
+
+            <div className="mt-3 space-y-2">
+              <label className="block text-[10px] font-bold uppercase tracking-[0.1em] text-slate-500">
+                To
+                <input
+                  value={sendTo}
+                  onChange={(event) => setSendTo(event.target.value)}
+                  className="mt-1 w-full rounded-md border border-line px-2 py-1.5 text-[11px] font-normal normal-case tracking-normal text-slate-700 outline-none focus:border-navy/40"
+                />
+              </label>
+              <label className="block text-[10px] font-bold uppercase tracking-[0.1em] text-slate-500">
+                Subject
+                <input
+                  value={sendSubject}
+                  onChange={(event) => setSendSubject(event.target.value)}
+                  className="mt-1 w-full rounded-md border border-line px-2 py-1.5 text-[11px] font-normal normal-case tracking-normal text-slate-700 outline-none focus:border-navy/40"
+                />
+              </label>
+              <label className="block text-[10px] font-bold uppercase tracking-[0.1em] text-slate-500">
+                Message
+                <textarea
+                  value={sendText}
+                  onChange={(event) => setSendText(event.target.value)}
+                  className="mt-1 min-h-52 w-full rounded-md border border-line px-2 py-2 text-[11.5px] font-normal normal-case leading-5 tracking-normal text-slate-700 outline-none focus:border-navy/40"
+                />
+              </label>
+            </div>
+
+            {sendError && (
+              <p className="mt-2 rounded-md border border-rose-200 bg-rose-50 px-2 py-1.5 text-[10.5px] leading-4 text-rose-700">{sendError}</p>
+            )}
+            {sentOk && (
+              <p className="mt-2 rounded-md border border-teal-200 bg-teal-50 px-2 py-1.5 text-[10.5px] leading-4 text-teal-800">{sentOk}</p>
+            )}
+
+            <div className="mt-4 flex items-center justify-between gap-2">
+              <p className="text-[9.5px] leading-4 text-slate-400">
+                Recorded in the audit trail against your name.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setSendOpen(false); setSendError(''); }}
+                  disabled={sendBusy}
+                  className="rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:border-slate-300 disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={sendBusy || !sendTo.trim() || !sendText.trim()}
+                  onClick={async () => {
+                    setSendBusy(true); setSendError(''); setSentOk('');
+                    try {
+                      const response = await fetch('/api/mail/send', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          connectionId, to: sendTo.trim(), subject: sendSubject, text: sendText,
+                          sourceMessageId: selectedId,
+                        }),
+                      });
+                      const payload = await response.json().catch(() => ({}));
+                      if (response.status === 409 && payload.needsReconnect) { onNeedsReconnect(); return; }
+                      if (!response.ok) { setSendError(payload.error ?? 'The message was not sent.'); return; }
+                      setSentOk('Sent.');
+                      setTimeout(() => setSendOpen(false), 1200);
+                    } catch {
+                      setSendError('The message was not sent — the request could not be completed.');
+                    } finally {
+                      setSendBusy(false);
+                    }
+                  }}
+                  className="rounded-md bg-navy px-3 py-2 text-[11px] font-bold text-white disabled:opacity-40"
+                >
+                  {sendBusy ? 'Sending…' : 'Send now'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

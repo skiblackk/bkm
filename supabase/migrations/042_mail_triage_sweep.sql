@@ -1,0 +1,9 @@
+-- Automatic triage of arriving mail, plus the two tables it depends on.
+-- (Applied to the database as migrations `mail_triage_and_out_of_office`,
+-- `schedule_mail_triage_sweep` and `fix_triage_tick_guard_column`.)
+--
+-- The relevant lesson is in the third one: the overlap guard in the first
+-- version of the tick referenced a column that does not exist in pg_net's queue,
+-- the exception handler swallowed the error, and the job returned null while
+-- looking like it had run. A scheduled job that fails silently is worse than one
+-- that fails loudly, because nobody goes looking.

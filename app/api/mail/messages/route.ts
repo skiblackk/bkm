@@ -117,6 +117,29 @@ export async function GET(request: Request) {
 
     const sync = await readSyncState(connection.id);
 
+    // The assistant's verdicts for these messages, if the sweep has reached them.
+    // Attached here rather than fetched separately so the list can show "reply
+    // needed" without a second round trip — a badge that arrives two seconds
+    // after the list is a badge nobody waits for.
+    const { createSupabaseAdminClient } = await import('@/lib/supabase/admin');
+    const admin = createSupabaseAdminClient();
+    const verdicts = new Map<string, { needsReply: boolean; category: string; priority: string; summary: string | null }>();
+    if (admin && messages.length) {
+      const { data } = await admin
+        .from('mail_triage')
+        .select('provider_message_id, needs_reply, category, priority, summary')
+        .eq('connection_id', connection.id)
+        .in('provider_message_id', messages.map((message) => message.providerMessageId));
+      for (const row of data ?? []) {
+        verdicts.set(row.provider_message_id as string, {
+          needsReply: row.needs_reply === true,
+          category: String(row.category ?? 'other'),
+          priority: String(row.priority ?? 'Normal'),
+          summary: (row.summary as string | null) ?? null,
+        });
+      }
+    }
+
     return NextResponse.json({
       folder,
       page,
@@ -124,6 +147,7 @@ export async function GET(request: Request) {
       pageSize: limit,
       messages: messages.map((message) => ({
         id: message.providerMessageId,
+        triage: verdicts.get(message.providerMessageId) ?? null,
         threadId: message.providerThreadId,
         subject: message.subject,
         from: message.fromName ?? message.fromAddress,

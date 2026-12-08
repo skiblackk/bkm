@@ -232,3 +232,127 @@ export async function draftReply(input: {
     model,
   };
 }
+
+/* ------------------------------------------------------------------------- *
+ * Triage: does this message need a reply?
+ *
+ * The employee's ask was specific — "identify emails that need replies and ones
+ * that don't, eg an email from spotify about an ad". So this is a decision, not
+ * a summary, and it drives everything downstream: whether to notify, whether to
+ * draft, whether to auto-reply while on leave.
+ *
+ * Getting it wrong in either direction is costly. Call a client's question
+ * "no reply needed" and it goes unanswered. Call a newsletter "needs a reply"
+ * and the assistant drafts nonsense three times a day and the employee stops
+ * trusting the badge — which is worse, because then the real one gets ignored
+ * too.
+ * ------------------------------------------------------------------------- */
+
+export type TriageVerdict = {
+  /** True when a human must answer this for the firm to behave correctly. */
+  needsReply: boolean;
+  /** Coarse bucket, used for the notification label and for filtering. */
+  category: 'client' | 'internal' | 'supplier' | 'notification' | 'marketing' | 'receipt' | 'other';
+  /** One sentence saying what it is, for a notification body. */
+  summary: string;
+  priority: 'Urgent' | 'High' | 'Normal' | 'Low';
+  /** Why this verdict — kept so a wrong call can be understood later. */
+  reason: string;
+  model: string;
+};
+
+/**
+ * Cheap pre-filter.
+ *
+ * Runs before the model, and exists to save the request budget rather than to
+ * decide anything: obvious bulk mail is skipped so that a 100-a-day allowance is
+ * spent on messages that could actually need an answer. Anything this cannot
+ * rule out goes to the model, so the pre-filter can only ever create work, never
+ * suppress a real message.
+ */
+export function looksLikeBulk(input: { fromAddress: string | null; subject: string | null; labels: string[] }): boolean {
+  const address = (input.fromAddress ?? '').toLowerCase();
+  const subject = (input.subject ?? '').toLowerCase();
+
+  // Gmail's own verdict is the best signal available and costs nothing.
+  if (input.labels.some((label) => ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_FORUMS', 'SPAM', 'TRASH'].includes(label))) {
+    return true;
+  }
+
+  // No-reply senders cannot be answered, so they cannot need a reply.
+  if (/^(no-?reply|do-?not-?reply|donotreply|notifications?|mailer-daemon|bounce)/.test(address.split('@')[0] ?? '')) {
+    return true;
+  }
+  if (/noreply|no-reply|notifications?@|mailer|bounces?@/.test(address)) return true;
+
+  // Bulk-mail headers surface as these senders often enough to be worth catching
+  // without asking the model.
+  if (/(newsletter|promo|offers?|deals?|sale|% off|unsubscribe)/.test(subject)) return true;
+
+  return false;
+}
+
+/**
+ * Asks the model whether this message needs an answer.
+ *
+ * The prompt leads with the asymmetry: missing a reply that mattered is much
+ * worse than flagging one that did not, so when genuinely torn it should say
+ * yes. But it is also told, explicitly, what does not need a reply, because
+ * without that list every marketing email becomes "Needs reply: maybe".
+ */
+export async function triageMessage(input: {
+  subject: string | null;
+  fromName: string | null;
+  fromAddress: string | null;
+  body: string;
+  /** Known client addresses, so the model weights them correctly. */
+  knownClients?: string[];
+}): Promise<TriageVerdict> {
+  const { data, model } = await askJson<Omit<TriageVerdict, 'model'>>({
+    system: [
+      'You triage business email for BenKim Associates, an audit, tax and advisory firm in Nairobi, Kenya.',
+      'Decide whether the message requires a reply from the employee.',
+      '',
+      'These do NOT need a reply, and should be classified by category:',
+      '- Automated notifications (security alerts, sign-in alerts, delivery notices, system messages).',
+      '- Marketing, advertising, newsletters, promotions, product announcements, offers.',
+      '- Receipts and invoices for services the firm already paid for - UNLESS the message disputes a charge or asks for action.',
+      '- Social media notices, calendar invitations the employee has not been asked to respond to, and digests.',
+      '',
+      'These DO need a reply:',
+      '- A question addressed to the firm or the employee, from a person.',
+      '- A client, supplier or colleague asking for information, a document, a decision, a meeting or a correction.',
+      '- Anything with a deadline, a dispute, a complaint, a payment request requiring approval, or an error that needs correcting.',
+      '- Anything from a known client, unless it is clearly automated bulk mail.',
+      '',
+      'When genuinely uncertain whether it needs a reply, choose needsReply true. A missed reply costs the firm',
+      'a client; an extra notification costs an employee one glance.',
+      '',
+      'Answer from the message text only. Never invent a detail.',
+      'Return JSON only with keys: needsReply (boolean), category (one of "client","internal","supplier",',
+      '"notification","marketing","receipt","other"), summary (string, one sentence, max 25 words),',
+      'priority (one of "Urgent","High","Normal","Low"), reason (string, max 20 words, why this verdict).',
+    ].join('\n'),
+    user: [
+      `From: ${input.fromName ?? ''} <${input.fromAddress ?? 'unknown'}>`,
+      `Subject: ${input.subject ?? '(no subject)'}`,
+      input.knownClients?.length ? `Known client addresses at this firm: ${input.knownClients.slice(0, 40).join(', ')}` : '',
+      '',
+      trim(input.body, 4000),
+    ].filter(Boolean).join('\n'),
+    maxTokens: 800,
+  });
+
+  const category = (['client', 'internal', 'supplier', 'notification', 'marketing', 'receipt', 'other'] as const)
+    .includes(data.category) ? data.category : 'other';
+  const priority = (['Urgent', 'High', 'Normal', 'Low'] as const).includes(data.priority) ? data.priority : 'Normal';
+
+  return {
+    needsReply: data.needsReply === true,
+    category,
+    summary: String(data.summary ?? '').trim() || 'No summary available.',
+    priority,
+    reason: String(data.reason ?? '').trim(),
+    model,
+  };
+}

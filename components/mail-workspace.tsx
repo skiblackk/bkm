@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle, Archive, CheckCircle2, ChevronLeft, Clock, FileText, Inbox, Loader2, Mail,
-  PenLine, Plug, RefreshCw, Search, Send, ShieldCheck, Star, Trash2, Unplug,
+  PenLine, Plug, RefreshCw, Search, Send, ShieldCheck, Sparkles, Star, Trash2, Unplug,
 } from 'lucide-react';
 import { PageTitle } from './ui';
 import MailInbox from './mail-inbox';
@@ -172,6 +172,16 @@ export default function MailWorkspace() {
   const [busy, setBusy] = useState<string | null>(null);
   // Which mailbox the confirmation dialog is about, or null when it is closed.
   const [confirmDisconnect, setConfirmDisconnect] = useState<MailConnectionView | null>(null);
+  // The assistant's settings. Loaded lazily when the card is opened: most visits
+  // to this screen are about reading mail, and a panel nobody opened does not
+  // need four settings fetched for it.
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [assistantSettings, setAssistantSettings] = useState<{
+    notify_needs_reply: boolean; notify_all_mail: boolean; auto_draft: boolean;
+    out_of_office_enabled: boolean; out_of_office_message: string | null;
+  } | null>(null);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsSaved, setSettingsSaved] = useState('');
 
   const load = useCallback(async () => {
     const response = await fetch('/api/mail', { cache: 'no-store' });
@@ -271,6 +281,48 @@ export default function MailWorkspace() {
       setBusy(null);
     }
   };
+
+  const loadSettings = useCallback(async () => {
+    setSettingsOpen(true);
+    if (assistantSettings) return;
+    try {
+      const response = await fetch('/api/mail/settings', { cache: 'no-store' });
+      const payload = await response.json().catch(() => ({}));
+      if (payload.settings) setAssistantSettings(payload.settings);
+    } catch {
+      // A settings panel that fails to load should show defaults, not block mail.
+    }
+  }, [assistantSettings]);
+
+  const saveSettings = useCallback(async (patch: Partial<NonNullable<typeof assistantSettings>>) => {
+    if (!assistantSettings) return;
+    const next = { ...assistantSettings, ...patch };
+    setAssistantSettings(next);
+    setSettingsBusy(true);
+    setSettingsSaved('');
+    try {
+      const response = await fetch('/api/mail/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!response.ok) {
+        // Put the switch back rather than leaving the screen claiming a setting
+        // that the server refused — a lie about a notification switch is how
+        // somebody stops receiving mail alerts without knowing.
+        setAssistantSettings(assistantSettings);
+        setSettingsSaved('That setting could not be saved.');
+        return;
+      }
+      setSettingsSaved('Saved.');
+      setTimeout(() => setSettingsSaved(''), 2500);
+    } catch {
+      setAssistantSettings(assistantSettings);
+      setSettingsSaved('That setting could not be saved.');
+    } finally {
+      setSettingsBusy(false);
+    }
+  }, [assistantSettings]);
 
   const active = useMemo(
     () => state?.connections.filter((connection) => connection.status === 'connected') ?? [],
@@ -410,6 +462,125 @@ export default function MailWorkspace() {
           the firm's, readable by every administrator. Shown only to an
           administrator; the OAuth start route enforces the same rule, so hiding
           this button is a courtesy rather than the control. */}
+      {/* The assistant's behaviour. Collapsed by default because it is
+          configured once and then forgotten, and an always-open settings panel
+          on a mail screen is clutter. */}
+      {active.length > 0 && (
+        <div className="rounded-lg border border-line bg-white">
+          <button
+            type="button"
+            onClick={() => void loadSettings()}
+            className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
+          >
+            <span className="flex items-center gap-1.5">
+              <Sparkles size={12} className="text-navy" />
+              <span className="text-[11px] font-bold text-navy">Email assistant</span>
+              <span className="text-[10px] text-slate-400">notifications, drafts, out-of-office</span>
+            </span>
+            <span className="text-[10px] font-bold text-slate-400">{settingsOpen ? 'Hide' : 'Set up'}</span>
+          </button>
+
+          {settingsOpen && (
+            <div className="border-t border-line px-3 py-3">
+              {!assistantSettings ? (
+                <p className="text-[11px] text-slate-400">Loading&hellip;</p>
+              ) : (
+                <div className="space-y-3">
+                  {/* Each switch states its consequence, not its name. */}
+                  <label className="flex items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={assistantSettings.notify_needs_reply}
+                      disabled={settingsBusy}
+                      onChange={(e) => void saveSettings({ notify_needs_reply: e.target.checked })}
+                      className="mt-0.5 h-3.5 w-3.5 accent-navy"
+                    />
+                    <span>
+                      <span className="block text-[11px] font-semibold text-navy">Tell me when an email needs a reply</span>
+                      <span className="block text-[10px] leading-4 text-slate-500">
+                        A desktop notification arrives within minutes of the email, with the assistant&rsquo;s summary.
+                        Muted marketing and notifications never trigger it.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={assistantSettings.notify_all_mail}
+                      disabled={settingsBusy}
+                      onChange={(e) => void saveSettings({ notify_all_mail: e.target.checked })}
+                      className="mt-0.5 h-3.5 w-3.5 accent-navy"
+                    />
+                    <span>
+                      <span className="block text-[11px] font-semibold text-navy">Tell me about every email</span>
+                      <span className="block text-[10px] leading-4 text-slate-500">
+                        Including the ones that need nothing. Useful at first; most people turn it off once the novelty
+                        wears off, because a phone that buzzes for newsletters gets muted and then the real one is missed.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={assistantSettings.auto_draft}
+                      disabled={settingsBusy}
+                      onChange={(e) => void saveSettings({ auto_draft: e.target.checked })}
+                      className="mt-0.5 h-3.5 w-3.5 accent-navy"
+                    />
+                    <span>
+                      <span className="block text-[11px] font-semibold text-navy">Write a draft before I get to it</span>
+                      <span className="block text-[10px] leading-4 text-slate-500">
+                        A reply is written into your Drafts for mail that needs one. Nothing is sent — you read it,
+                        change it if you want, and send it yourself.
+                      </span>
+                    </span>
+                  </label>
+
+                  <div className="rounded-md border border-amber-200 bg-amber-50/60 p-2.5">
+                    <label className="flex items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={assistantSettings.out_of_office_enabled}
+                        disabled={settingsBusy}
+                        onChange={(e) => void saveSettings({ out_of_office_enabled: e.target.checked })}
+                        className="mt-0.5 h-3.5 w-3.5 accent-amber-700"
+                      />
+                      <span>
+                        <span className="block text-[11px] font-semibold text-amber-900">
+                          Reply automatically while I am on approved leave
+                        </span>
+                        <span className="block text-[10px] leading-4 text-amber-800">
+                          When an email arrives that needs an answer and you are on approved leave, a short reply is
+                          sent telling the sender when you are back. Each correspondent is told once — a client who
+                          writes three times does not get three identical replies. This is the only setting that
+                          sends mail without you, which is why it is off.
+                        </span>
+                      </span>
+                    </label>
+
+                    {assistantSettings.out_of_office_enabled && (
+                      <div className="mt-2">
+                        <textarea
+                          value={assistantSettings.out_of_office_message ?? ''}
+                          onChange={(e) => setAssistantSettings({ ...assistantSettings, out_of_office_message: e.target.value })}
+                          onBlur={(e) => void saveSettings({ out_of_office_message: e.target.value })}
+                          placeholder="Optional. Leave empty to use the firm's standard wording. {{return_date}} and {{name}} are filled in for you."
+                          className="min-h-20 w-full rounded-md border border-amber-200 bg-white px-2 py-1.5 text-[11px] leading-5 outline-none focus:border-amber-400"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {settingsSaved && <p className="text-[10px] font-semibold text-teal-700">{settingsSaved}</p>}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {state.canConnectOfficial && !state.connections.some((c) => c.mailboxSlot === 'official') && (
         <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
