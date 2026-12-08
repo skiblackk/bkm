@@ -172,6 +172,9 @@ export async function GET(request: Request) {
         isStarred: message.isStarred,
         hasAttachments: message.hasAttachments,
         date: message.internalDate,
+        // Included so the row can say "found in Spam" rather than silently
+        // listing a message that is not where the person would look for it.
+        labels: message.labels,
       })),
       counts,
       sync: {

@@ -58,6 +58,8 @@ type MessageBox = {
   isStarred: boolean;
   hasAttachments: boolean;
   date: string | null;
+  /** Gmail labels, so the row can say when mail was found outside the inbox. */
+  labels?: string[];
 };
 
 type Counts = { inbox: number; sent: number; drafts: number; starred: number; archived: number; unread: number };
@@ -515,6 +517,20 @@ export default function MailInbox({
                               Reply
                             </span>
                           )}
+                          {(() => {
+                            // Say where it was found. An email that needed a
+                            // reply and was sitting in Spam is the single most
+                            // useful thing this assistant does, and the person
+                            // reading the row should know why they had not seen
+                            // it before rather than assuming it had just arrived.
+                            const labels = message.labels ?? [];
+                            const bin = labels.includes('SPAM') ? 'Spam' : labels.includes('TRASH') ? 'Trash' : null;
+                            return bin ? (
+                              <span className="shrink-0 rounded bg-rose-50 px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wide text-rose-700">
+                                found in {bin}
+                              </span>
+                            ) : null;
+                          })()}
                           <span className="shrink-0 text-[9.5px] text-slate-400">{relativeDate(message.date)}</span>
                         </span>
                         <span className={`mt-0.5 block truncate text-[11.5px] ${message.isUnread ? 'font-semibold text-navy' : 'text-slate-600'}`}>
