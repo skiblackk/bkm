@@ -2,9 +2,9 @@ import crypto from 'node:crypto';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { getConnection } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
-import { getMessageBody, listMessages, sendMessage, validAddress, inboxVersion, MailProviderError } from '@/lib/mail/gmail';
+import { getMessageBody, listMessages, sendMessage, validAddress, inboxVersion, createDraft, MailProviderError } from '@/lib/mail/gmail';
 import { saveMessages } from '@/lib/mail/store';
-import { looksLikeBulk, triageMessage, type TriageVerdict } from '@/lib/mail/assistant';
+import { draftReply, looksLikeBulk, triageMessage, type TriageVerdict } from '@/lib/mail/assistant';
 import { sendPushToProfile } from '@/lib/push';
 
 /**
@@ -236,6 +236,14 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
 
       const leave = settings.out_of_office_enabled ? await activeLeave(profileId, todayKey) : null;
       let rateLimited = false;
+
+      // The name that goes on a draft is the employee's, not the firm's: they
+      // will read it and send it, so it should already look like their writing.
+      let profileName = resolved.emailAddress;
+      if (settings.auto_draft) {
+        const { data: profileRow } = await admin.from('profiles').select('full_name').eq('id', profileId).maybeSingle();
+        if (profileRow?.full_name) profileName = String(profileRow.full_name);
+      }
       // Loud mail is triaged after quiet mail. If the budget runs out mid-run, it
       // should run out on a newsletter rather than on the client email that
       // arrived at the same time.
@@ -321,11 +329,77 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
         // the single most valuable thing this feature can surface. Count it.
         if ((inTrash || inSpam) && verdict.needsReply) result.rescued += 1;
 
-        await admin.from('mail_triage').insert({
+        const { data: triageRow } = await admin.from('mail_triage').insert({
           connection_id: connection.id, profile_id: profileId, provider_message_id: providerMessageId,
           needs_reply: verdict.needsReply, category: verdict.category, priority: verdict.priority,
           summary: verdict.summary, reason: verdict.reason, model: verdict.model,
-        });
+        }).select('id').maybeSingle();
+
+        /* ---- Step 3b: write the reply, if asked to. ----
+         *
+         * The toggle has promised this since the assistant shipped and nothing
+         * implemented it, which is worse than not offering it: a person sees the
+         * switch on and stops expecting to write replies.
+         *
+         * What this creates is a Gmail draft. Not a send. The draft sits in the
+         * employee's own Drafts folder, unread by anyone else, and sending it
+         * still requires them to open it and press send. That boundary is the one
+         * thing about this feature that must not drift.
+         *
+         * Only for mail that needs a reply, only when the model has already been
+         * paid for once in this run, and never when the budget is out. A draft is
+         * the most expensive thing here - a second full model call - so it goes
+         * last and yields to everything else.
+         */
+        if (settings.auto_draft && verdict.needsReply && verdict.category !== 'marketing' && modelCalls < MAX_MODEL_CALLS_PER_RUN) {
+          try {
+            const draft = await draftReply({
+              thread: [{
+                from: body.fromAddress ?? 'unknown',
+                to: resolved.emailAddress,
+                subject: body.subject,
+                date: body.sentAt ?? null,
+                body: body.textBody || '',
+              }],
+              goal: 'Reply briefly and professionally. Confirm receipt, answer the question if the message contains one, and state the next step. Do not invent facts, figures or commitments that are not in the message.',
+              kind: 'reply',
+              senderName: profileName,
+              senderRole: 'BenKim Associates',
+            });
+            modelCalls += 1;
+
+            if (body.fromAddress && validAddress(body.fromAddress)) {
+              const stored = await createDraft({
+                provider: resolved.provider,
+                accessToken: token.accessToken,
+                from: { name: profileName, address: resolved.emailAddress },
+                message: {
+                  to: [body.fromAddress],
+                  cc: [],
+                  subject: draft.subject || `Re: ${body.subject ?? '(no subject)'}`,
+                  text: draft.text,
+                  html: draft.html,
+                  inReplyTo: null,
+                  references: null,
+                },
+              });
+
+              await admin.from('mail_ai_drafts').insert({
+                profile_id: profileId, connection_id: connection.id, kind: 'reply',
+                provider_message_id: providerMessageId, provider_thread_id: stored.threadId,
+                prompt_instruction: 'automatic reply draft', body: draft.text,
+                model: draft.model, status: 'proposed',
+              });
+              if (triageRow?.id) {
+                await admin.from('mail_triage').update({ draft_id: stored.draftId }).eq('id', triageRow.id);
+              }
+              result.drafts += 1;
+            }
+          } catch (error) {
+            // A failed draft must not cost the notification. Say so and carry on.
+            result.errors.push(`${connection.email_address}: draft not written: ${error instanceof Error ? error.message : 'failed'}`);
+          }
+        }
 
         /* ---- Out of office. ---- */
         if (leave && verdict.needsReply && message.fromAddress && validAddress(message.fromAddress)) {
