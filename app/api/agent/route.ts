@@ -593,8 +593,11 @@ export async function PUT(request: Request) {
     if (action === 'restore_all_clients') {
       const ids = Array.isArray(payload.ids) ? (payload.ids as string[]).filter(Boolean) : [];
       if (!ids.length) return NextResponse.json({ error: 'There is nothing to restore.' }, { status: 400 });
+      // deleted_reason is NOT NULL: clearing it to null fails the restore, which is
+      // exactly what happened the first time this was tested. The column has no
+      // "not deleted" state, so the restore writes a short marker instead.
       const { error } = await admin.from('clients')
-        .update({ deleted_at: null, deleted_by: null, deleted_reason: null })
+        .update({ deleted_at: null, deleted_by: null, deleted_reason: 'restored' })
         .in('id', ids);
       if (error) return NextResponse.json({ error: error.message }, { status: 400 });
       await log({
