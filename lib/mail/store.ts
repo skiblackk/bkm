@@ -167,6 +167,42 @@ export async function listStored(input: {
   return { messages: (data ?? []).map(toStored), total: count ?? 0 };
 }
 
+/**
+ * Mail the assistant judged as needing a reply.
+ *
+ * The inbox is a folder; this is a question. The supplier invoice the sweep
+ * rescued from Spam is not in the inbox, so a person reading only the inbox
+ * would never learn the assistant had found it — the notification would arrive
+ * and then lead nowhere.
+ */
+export async function listNeedsReply(input: { connectionId: string; limit?: number }): Promise<StoredMessage[]> {
+  const client = db();
+  const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
+  const { data, error } = await client
+    .from('mail_triage')
+    .select('provider_message_id, priority, created_at')
+    .eq('connection_id', input.connectionId)
+    .eq('needs_reply', true)
+    .is('dismissed_at', null)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(`Could not read the assistant's verdicts: ${error.message}`);
+  const ids = (data ?? []).map((row) => String(row.provider_message_id));
+  if (!ids.length) return [];
+
+  const { data: rows, error: rowsError } = await client
+    .from('mail_messages')
+    .select(COLUMNS)
+    .eq('connection_id', input.connectionId)
+    .in('provider_message_id', ids);
+  if (rowsError) throw new Error(`Could not read messages: ${rowsError.message}`);
+
+  const order = new Map(ids.map((id, index) => [id, index]));
+  return (rows ?? [])
+    .map((row) => toStored(row as Row))
+    .sort((a, b) => (order.get(a.providerMessageId) ?? 0) - (order.get(b.providerMessageId) ?? 0));
+}
+
 /** One stored message by its provider id, scoped to the connection. */
 export async function findStored(connectionId: string, providerMessageId: string): Promise<StoredMessage | null> {
   const { data, error } = await db()

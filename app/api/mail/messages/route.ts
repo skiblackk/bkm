@@ -4,13 +4,15 @@ import { isPermissionError } from '@/lib/permissions';
 import { getConnection, recordMailActivity } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { listMessages, MailProviderError, type MailFolder } from '@/lib/mail/gmail';
-import { folderCounts, listStored, readSyncState, saveMessages, writeSyncState } from '@/lib/mail/store';
+import { folderCounts, listNeedsReply, listStored, readSyncState, saveMessages, writeSyncState } from '@/lib/mail/store';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 const FOLDERS: MailFolder[] = ['inbox', 'sent', 'drafts', 'starred', 'archived'];
+/** Not a Gmail folder: an answer to "what did the assistant think I should deal with". */
+const NEEDS_REPLY = 'needs-reply';
 
 function isFolder(value: string | null): value is MailFolder {
   return value !== null && (FOLDERS as string[]).includes(value);
@@ -37,6 +39,7 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const connectionId = url.searchParams.get('connectionId') ?? '';
     const folderParam = url.searchParams.get('folder');
+    const wantsNeedsReply = folderParam === NEEDS_REPLY;
     const folder: MailFolder = isFolder(folderParam) ? folderParam : 'inbox';
     const search = url.searchParams.get('search') ?? '';
     const page = Math.max(Number(url.searchParams.get('page') ?? '0') || 0, 0);
@@ -107,6 +110,17 @@ export async function GET(request: Request) {
           request,
         }).catch(() => undefined);
       }
+    }
+
+    /* The assistant's shortlist. Deliberately before the folder read: it is a
+     * different question from "what is in this folder", and it is the one the
+     * notification promised to answer. */
+    if (wantsNeedsReply) {
+      const [needs, counts] = await Promise.all([
+        listNeedsReply({ connectionId: connection.id }),
+        folderCounts(connection.id),
+      ]);
+      return NextResponse.json({ folder: NEEDS_REPLY, messages: needs, total: needs.length, counts, page: 0, sync: null });
     }
 
     const limit = 25;

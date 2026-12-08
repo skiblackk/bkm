@@ -32,7 +32,10 @@ import {
   X,
 } from 'lucide-react';
 
-export type Folder = 'inbox' | 'sent' | 'drafts' | 'starred' | 'archived';
+export // 'needs-reply' is the assistant's shortlist, not a Gmail folder: it answers
+// "what should I deal with", which is a different question from "what is in
+// this label".
+type Folder = 'inbox' | 'sent' | 'drafts' | 'starred' | 'archived' | 'needs-reply';
 
 type TriageVerdictView = {
   needsReply: boolean;
@@ -77,6 +80,7 @@ type FullMessage = {
 };
 
 const FOLDERS: Array<{ id: Folder; label: string; icon: typeof Inbox }> = [
+  { id: 'needs-reply', label: 'Needs reply', icon: Sparkles },
   { id: 'inbox', label: 'Inbox', icon: Inbox },
   { id: 'starred', label: 'Starred', icon: Star },
   { id: 'sent', label: 'Sent', icon: Send },
@@ -212,10 +216,15 @@ export default function MailInbox({
     void fetchPage({ folder: next, page: 0 });
   };
 
-  const syncNow = () => {
+  // Refreshing while the shortlist is open should not pull a Gmail page: the
+  // shortlist is built from what the sweep already judged, and asking Google for
+  // a folder nobody is looking at would spend quota to change nothing on screen.
+  const refreshCurrent = () => {
     setPage(0);
-    void fetchPage({ sync: true, page: 0 });
+    void fetchPage({ sync: folder !== 'needs-reply', page: 0 });
   };
+
+  const syncNow = refreshCurrent;
 
   const onSearchChange = (value: string) => {
     setQuery(value);
@@ -466,9 +475,13 @@ export default function MailInbox({
                 <p className="mx-auto mt-1 max-w-[240px] text-[11px] leading-5 text-slate-500">
                   {searchTerm
                     ? 'Try a different word, or clear the search to see everything in this folder.'
-                    : folder === 'inbox'
-                      ? 'Press “Check for new mail” to fetch what your provider has.'
-                      : 'Messages appear here once your provider has been checked.'}
+                    : folder === 'needs-reply'
+                      // The honesty matters: an empty shortlist means the sweep
+                      // found nothing needing a reply, not that it has not run.
+                      ? 'The assistant has found nothing that needs a reply yet. It reads newly arrived mail every few minutes and will list what it finds here — including anything sitting in Spam or Trash.'
+                      : folder === 'inbox'
+                        ? 'Press “Check for new mail” to fetch what your provider has.'
+                        : 'Messages appear here once your provider has been checked.'}
                 </p>
               </div>
             ) : (

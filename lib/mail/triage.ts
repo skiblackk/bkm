@@ -216,6 +216,7 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
       });
 
       const leave = settings.out_of_office_enabled ? await activeLeave(profileId, todayKey) : null;
+      let rateLimited = false;
       // Loud mail is triaged after quiet mail. If the budget runs out mid-run, it
       // should run out on a newsletter rather than on the client email that
       // arrived at the same time.
@@ -283,7 +284,16 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
             inSpam,
           });
         } catch (error) {
-          result.errors.push(`${connection.email_address}: ${error instanceof Error ? error.message : 'triage failed'}`);
+          const text = error instanceof Error ? error.message : 'triage failed';
+          // A rate limit is not a verdict. Touching the version below would make
+          // the next run believe this mail had been judged and skip it for good,
+          // so the mailbox is left unmarked and the message is retried.
+          if (/\b429\b|rate limit/i.test(text)) {
+            result.errors.push(`${connection.email_address}: model rate limit, will retry`);
+            rateLimited = true;
+            break;
+          }
+          result.errors.push(`${connection.email_address}: ${text}`);
           continue;
         }
 
@@ -336,7 +346,22 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
          * that says nothing happened when something did is the exact complaint
          * this is fixing.
          */
-        const shouldNotify = verdict.needsReply ? settings.notify_needs_reply : settings.notify_all_mail;
+        /* What is worth interrupting someone for.
+         *
+         * The default is "reply needed", not "everything the model looked at".
+         * A first run with Spam included produced seven notifications, six of
+         * them casino promotions - the swept mailbox is mostly noise, and an
+         * alert stream that is mostly noise gets muted, which puts us back where
+         * this started.
+         *
+         * So a verdict raises a popup when it needs a reply, or when the model
+         * judged it high or urgent. Junk is still classified, still stored, and
+         * still visible in the inbox; it just does not ring the phone.
+         */
+        const important = verdict.priority === 'Urgent' || verdict.priority === 'High';
+        const shouldNotify = verdict.needsReply
+          ? settings.notify_needs_reply
+          : settings.notify_all_mail && important;
         if (shouldNotify) {
           await admin.from('notifications').insert({
             recipient_id: profileId,
@@ -374,8 +399,12 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
         }
       }
 
-      /* ---- Remember where we got to. ---- */
-      if (version) {
+      /* ---- Remember where we got to. ----
+       * Never on a rate-limited run: marking the mailbox as read up to this
+       * version would tell the next run there is nothing new, and the messages
+       * the model never saw would be skipped permanently.
+       */
+      if (version && !rateLimited) {
         await admin.from('mail_sync_state').upsert(
           { connection_id: connection.id, triage_version: version },
           { onConflict: 'connection_id' },
