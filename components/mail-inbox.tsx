@@ -153,6 +153,16 @@ export default function MailInbox({
   const [openError, setOpenError] = useState('');
   const [readOnly, setReadOnly] = useState(false);
 
+  /* A message opened from a link that is not in the folder being shown.
+   *
+   * The inbox fetch and the deep-link fetch race: whichever resolves last wins
+   * the list. Pinning the linked message means the reading pane, the highlighted
+   * row and the list agree no matter which order they arrive in — and it stays
+   * visible while the reader scrolls the inbox, because it is the thing they
+   * came for.
+   */
+  const [pinned, setPinned] = useState<MessageBox | null>(null);
+
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasLoadedOnce = useRef(false);
 
@@ -242,7 +252,7 @@ export default function MailInbox({
         }
         const target = (payload.messages ?? [])[0] as MessageBox | undefined;
         if (target) {
-          setMessages((current) => (current.some((item) => item.id === target.id) ? current : [target, ...current]));
+          setPinned(target);
           void openMessage(target);
         }
       } catch {
@@ -531,7 +541,7 @@ export default function MailInbox({
               </div>
             ) : (
               <ul className="max-h-[70vh] divide-y divide-line overflow-y-auto">
-                {messages.map((message) => (
+                {(pinned && !messages.some((item) => item.id === pinned.id) ? [pinned, ...messages] : messages).map((message) => (
                   <li key={message.id}>
                     <button
                       type="button"
@@ -590,6 +600,19 @@ export default function MailInbox({
                   </li>
                 ))}
               </ul>
+            )}
+
+            {/* Shown when a link opened a message that lives in another folder:
+                without this the row above the inbox looks like it belongs there. */}
+            {pinned && !messages.some((item) => item.id === pinned.id) && (
+              <div className="flex items-center justify-between border-t border-line bg-canvas-sunk/60 px-3 py-2 text-[10px] text-slate-500">
+                <span>
+                  Opened from an alert{pinned.labels?.includes('SPAM') ? ' — this one was found in Spam' : ''}
+                </span>
+                <button type="button" onClick={() => { setPinned(null); setSelectedId(null); setOpen(null); }} className="font-semibold text-navy hover:text-gold">
+                  Back to {activeFolderLabel.toLowerCase()}
+                </button>
+              </div>
             )}
 
             {total > 25 && (
