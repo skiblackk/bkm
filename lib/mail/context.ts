@@ -184,3 +184,67 @@ export async function mailContextFor(input: {
 
   return { facts: facts.slice(0, 10), documents, client: clientId ? { id: clientId, name: clientName } : null };
 }
+
+
+/**
+ * The firm's recent quotations and invoices, whoever they belong to.
+ *
+ * When drafting a covering letter the question is not "what do we hold about
+ * the person who just emailed us" — it is "which of our documents are we
+ * presenting". Limiting the list to the sender's own file made the picker empty
+ * for a client whose contact address we do not have on record, which is most of
+ * them on first contact.
+ */
+export async function recentFirmDocuments(input: {
+  kind: 'quotation' | 'invoice';
+  limit?: number;
+}): Promise<FirmDocument[]> {
+  const admin = createSupabaseAdminClient();
+  if (!admin) return [];
+  const limit = Math.min(input.limit ?? 12, 25);
+
+  if (input.kind === 'invoice') {
+    const { data } = await admin
+      .from('invoices')
+      .select('invoice_number, status, total, issue_date, due_date, currency, clients(name), quotation_id')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    return ((data ?? []) as Array<Record<string, unknown>>).map((row) => {
+      const client = row.clients as { name?: string } | null;
+      return {
+        kind: 'invoice' as const,
+        number: String(row.invoice_number ?? ''),
+        clientName: client?.name ?? '',
+        service: 'Invoice',
+        currency: String(row.currency ?? 'KES'),
+        total: Number(row.total ?? 0),
+        issued: row.issue_date ? String(row.issue_date) : null,
+        status: String(row.status ?? ''),
+        validUntil: row.due_date ? String(row.due_date) : null,
+        paymentTerms: row.due_date ? `Due ${String(row.due_date)}` : null,
+      };
+    });
+  }
+
+  const { data } = await admin
+    .from('quotations')
+    .select('number, status, service, currency, total, issue_date, valid_until, payment_terms, clients(name)')
+    .is('deleted_at', null)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  return ((data ?? []) as Array<Record<string, unknown>>).map((row) => {
+    const client = row.clients as { name?: string } | null;
+    return {
+      kind: 'quotation' as const,
+      number: String(row.number ?? ''),
+      clientName: client?.name ?? '',
+      service: String(row.service ?? ''),
+      currency: String(row.currency ?? 'KES'),
+      total: Number(row.total ?? 0),
+      issued: row.issue_date ? String(row.issue_date) : null,
+      status: String(row.status ?? ''),
+      validUntil: row.valid_until ? String(row.valid_until) : null,
+      paymentTerms: row.payment_terms ? String(row.payment_terms) : null,
+    };
+  });
+}

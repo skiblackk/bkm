@@ -160,6 +160,10 @@ export default function MailInbox({
      register, never from the model. */
   const [draftKind, setDraftKind] = useState<'reply' | 'quotation' | 'invoice'>('reply');
   const [scopeNotes, setScopeNotes] = useState('');
+  /* The document this covering letter presents. Chosen, not guessed: the letter
+     quotes a figure the firm has already agreed, or it does not go out. */
+  const [documents, setDocuments] = useState<Array<{ number: string; label: string; clientName: string }>>([]);
+  const [documentNumber, setDocumentNumber] = useState('');
   /* The reply box is the last thing in a long panel. Without this the draft
    * rendered just below the fold and the button appeared to do nothing, which is
    * indistinguishable from a failure. */
@@ -355,6 +359,24 @@ export default function MailInbox({
    * labelled "Draft" that silently emails a client would be the worst kind of
    * mislabelling.
    */
+  useEffect(() => {
+    if (draftKind === 'reply') { setDocuments([]); setDocumentNumber(''); return; }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch(`/api/mail/assistant?kind=${draftKind}`, { cache: 'no-store' });
+        const payload = await response.json().catch(() => ({}));
+        if (cancelled) return;
+        const list = payload.documents ?? [];
+        setDocuments(list);
+        setDocumentNumber(list[0]?.number ?? '');
+      } catch {
+        if (!cancelled) setDocuments([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [draftKind]);
+
   const draftReplyToOpen = async () => {
     if (!selectedId || !draftGoal.trim()) return;
     setDraftBusy(true); setBriefError(''); setDrafted(null);
@@ -367,6 +389,7 @@ export default function MailInbox({
           goal: draftGoal.trim(),
           kind: draftKind,
           scopeNotes: scopeNotes.trim() || undefined,
+          documentNumber: draftKind === 'reply' ? undefined : documentNumber || undefined,
         }),
       });
       const payload = await response.json().catch(() => ({}));
@@ -935,6 +958,33 @@ export default function MailInbox({
                         className="mt-1.5 min-h-14 w-full rounded-md border border-line px-2 py-1.5 text-[11px] leading-5 outline-none focus:border-navy/40"
                       />
                       {draftKind !== 'reply' && (
+                        <div className="mt-1.5">
+                          {documents.length > 0 ? (
+                            <label className="block">
+                              <span className="text-[9px] font-bold uppercase tracking-[0.08em] text-slate-400">
+                                Which {draftKind} is this for
+                              </span>
+                              <select
+                                value={documentNumber}
+                                onChange={(event) => setDocumentNumber(event.target.value)}
+                                className="mt-0.5 w-full rounded-md border border-line bg-white px-2 py-1.5 text-[10.5px] text-navy outline-none focus:border-navy/40"
+                              >
+                                {documents.map((doc) => (
+                                  <option key={doc.number} value={doc.number}>{doc.label}</option>
+                                ))}
+                              </select>
+                              <span className="mt-0.5 block text-[9px] leading-3.5 text-slate-400">
+                                The letter quotes this document's own figures. Nothing is recalculated.
+                              </span>
+                            </label>
+                          ) : (
+                            <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] leading-4 text-amber-900">
+                              No {draftKind} on file this account can see. Create one in {draftKind === 'quotation' ? 'Quotations' : 'Finance'} first — the covering letter must quote a real figure.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {draftKind !== 'reply' && (
                         <textarea
                           value={scopeNotes}
                           onChange={(event) => setScopeNotes(event.target.value)}
@@ -949,7 +999,7 @@ export default function MailInbox({
                         <button
                           type="button"
                           onClick={() => void draftReplyToOpen()}
-                          disabled={draftBusy || !draftGoal.trim()}
+                          disabled={draftBusy || !draftGoal.trim() || (draftKind !== 'reply' && !documentNumber)}
                           className="flex items-center gap-1.5 rounded-md bg-navy px-2.5 py-1.5 text-[10px] font-bold text-white disabled:opacity-40"
                         >
                           {draftBusy ? <Loader2 size={11} className="animate-spin" /> : <PenLine size={11} />}

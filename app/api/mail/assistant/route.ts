@@ -5,7 +5,7 @@ import { getConnection, readRefreshToken, recordMailActivity } from '@/lib/mail/
 import { getAccessToken } from '@/lib/mail/tokens';
 import { getMessageBody, createDraft, MailProviderError } from '@/lib/mail/gmail';
 import { summariseMessage, readMessage, writeDraft, AssistantUnavailable, type FirmDocument } from '@/lib/mail/assistant';
-import { mailContextFor } from '@/lib/mail/context';
+import { mailContextFor, recentFirmDocuments } from '@/lib/mail/context';
 import { attachmentPrompt, readAttachments } from '@/lib/mail/attachments';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 
@@ -51,6 +51,39 @@ function pickDocument(input: {
 }
 
 /**
+ * The documents a covering letter could present.
+ *
+ * Called by the panel once a person chooses "Quotation" or "Invoice", so the
+ * letter is written for a document they picked rather than one the model
+ * guessed at. Read-only and permission-scoped: nothing here is shown to anyone
+ * who cannot already see the Quotations register.
+ */
+export async function GET(request: Request) {
+  try {
+    const session = await requirePermission('read_own_mail');
+    const url = new URL(request.url);
+    const kindParam = url.searchParams.get('kind');
+    if (kindParam !== 'quotation' && kindParam !== 'invoice') {
+      return NextResponse.json({ error: 'Ask for kind=quotation or kind=invoice.' }, { status: 400 });
+    }
+    if (kindParam === 'invoice' && !hasPermission(session, 'view_finance')) {
+      return NextResponse.json({ documents: [], note: 'Your account cannot see invoices.' });
+    }
+    const documents = await recentFirmDocuments({ kind: kindParam });
+    return NextResponse.json({
+      documents: documents.map((doc) => ({
+        ...doc,
+        label: `${doc.number} · ${doc.clientName}${doc.service && doc.service !== 'Invoice' ? ` · ${doc.service}` : ''} · ${doc.currency} ${doc.total}`,
+      })),
+      canPresent: hasPermission(session, 'send_own_mail'),
+    });
+  } catch (error) {
+    if (isPermissionError(error)) return NextResponse.json({ error: error.message }, { status: error.status });
+    return NextResponse.json({ error: 'The document list could not be read.' }, { status: 500 });
+  }
+}
+
+/**
  * POST /api/mail/assistant
  *
  *   { action: 'summarise', connectionId, messageId }
@@ -82,6 +115,8 @@ export async function POST(request: Request) {
       withAttachments?: boolean;
       /** Free-form scope notes for a quotation or invoice covering email. */
       scopeNotes?: string;
+      /** The exact document to present, chosen by the person. */
+      documentNumber?: string;
     };
 
     const action = String(body.action ?? '').trim();
@@ -333,7 +368,12 @@ export async function POST(request: Request) {
       readback = reading.readback;
       documentsForWriter = context.documents.slice(0, 2);
     } else {
-      const match = pickDocument({ documents: context.documents, kind, goal, scopeNotes });
+      /* Choose the document: the one the person picked, else the best match
+       * from the whole register, never a made-up one. */
+      const register = await recentFirmDocuments({ kind, limit: 25 });
+      const wanted = String(body.documentNumber ?? '').trim();
+      const picked = wanted ? register.find((doc) => doc.number === wanted) ?? null : null;
+      const match = picked ?? pickDocument({ documents: register, kind, goal, scopeNotes });
       if (!match) {
         return NextResponse.json(
           {
@@ -341,7 +381,7 @@ export async function POST(request: Request) {
               ? 'There is no quotation on file that matches that. Create it in Quotations first, then draft the covering email — the letter must quote a real figure, not one the assistant invented.'
               : 'There is no invoice on file that matches that. Raise it from an accepted quotation first, then draft the covering email.',
             needsDocument: kind,
-            available: context.documents.filter((doc) => doc.kind === kind).map((doc) => `${doc.number} · ${doc.service}`),
+            available: register.map((doc) => ({ number: doc.number, label: `${doc.number} · ${doc.clientName} · ${doc.currency} ${doc.total}` })),
           },
           { status: 409 },
         );
