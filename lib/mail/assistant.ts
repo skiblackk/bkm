@@ -412,17 +412,31 @@ export async function writeDraft(input: {
     )
     .join('\n\n');
 
+  /* Figures and dates are formatted once, here, so the writer copies a string a
+   * person would recognise. It was previously handed `KES 119995` and
+   * `2026-12-26`, and being a faithful copier it put both on the page. A firm
+   * that writes "KES 119995" and "2026-12-26" in a client letter looks like a
+   * database with a stamp. */
+  const amount = (currency: string, value: number) =>
+    `${currency} ${new Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 }).format(value || 0)}`;
+  const asDate = (value: string | null | undefined) => {
+    if (!value) return '';
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return String(value);
+    return parsed.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  };
+
   const documents = (input.firmDocuments ?? [])
     .map((doc) => {
       const lines = (doc.lines ?? [])
-        .map((line) => `    · ${line.description} — ${line.quantity} × ${doc.currency} ${line.unitPrice}`)
+        .map((line) => `    · ${line.description} — ${line.quantity} × ${amount(doc.currency, line.unitPrice)}`)
         .join('\n');
       return [
         `${doc.kind.toUpperCase()} ${doc.number} · ${doc.clientName} · ${doc.service}`,
-        `  Status: ${doc.status}${doc.issued ? ` · issued ${doc.issued}` : ''}`,
-        doc.validUntil ? `  Valid until: ${doc.validUntil}` : '',
+        `  Status: ${doc.status}${doc.issued ? ` · issued ${asDate(doc.issued)}` : ''}`,
+        doc.validUntil ? `  Valid until: ${asDate(doc.validUntil)}` : '',
         doc.paymentTerms ? `  Payment terms: ${doc.paymentTerms}` : '',
-        `  Total: ${doc.currency} ${doc.total}`,
+        `  Total: ${amount(doc.currency, doc.total)}`,
         lines,
       ].filter(Boolean).join('\n');
     })

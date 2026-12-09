@@ -14,6 +14,16 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 
+const formatMoney = (currency: string, value: number) =>
+  `${currency} ${new Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 }).format(value || 0)}`;
+
+const formatDate = (value: string) => {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime())
+    ? value
+    : parsed.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+};
+
 /**
  * Which of our documents is this covering letter for?
  *
@@ -390,15 +400,15 @@ export async function POST(request: Request) {
         theyWant: `Send ${match.kind} ${match.number} to ${match.clientName} with a covering email that presents it.`,
         establishedFacts: [
           `${match.kind === 'quotation' ? 'Quotation' : 'Invoice'} ${match.number} for ${match.service}`,
-          `Total ${match.currency} ${match.total}`,
-          match.issued ? `Issued ${match.issued}` : '',
-          match.validUntil ? `${match.kind === 'quotation' ? 'Valid until' : 'Due'} ${match.validUntil}` : '',
+          `Total ${formatMoney(match.currency, match.total)}`,
+          match.issued ? `Issued ${formatDate(match.issued)}` : '',
+          match.validUntil ? `${match.kind === 'quotation' ? 'Valid until' : 'Due'} ${formatDate(match.validUntil)}` : '',
           ...(match.lines ?? []).map((line) => `${line.description} — ${line.quantity} × ${match!.currency} ${line.unitPrice}`),
         ].filter(Boolean),
         mustAddress: [
           `Say clearly that this is ${match.kind} ${match.number}`,
-          `State the total: ${match.currency} ${match.total}`,
-          match.validUntil ? `Give the ${match.kind === 'quotation' ? 'validity' : 'due'} date: ${match.validUntil}` : '',
+          `State the total: ${formatMoney(match.currency, match.total)}`,
+          match.validUntil ? `Give the ${match.kind === 'quotation' ? 'validity' : 'due'} date: ${formatDate(match.validUntil)}` : '',
           'Say what happens next',
         ].filter(Boolean),
         tone: 'warm, confident and concise — this is the firm presenting its own work, not asking for anything',
