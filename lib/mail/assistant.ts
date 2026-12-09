@@ -259,6 +259,8 @@ function tidyBody(value: string): string {
     .replace(/(^|\s)\*(?!\s)([^*\n]+)\*(?=\s|$)/g, '$1$2')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/\n{3,}/g, '\n\n')
+    // A greeting pressed against the body reads as a telegram. Letters breathe.
+    .replace(/^(dear [^\n]{0,60}[,:]|hello [^\n]{0,60}[,:]|hi [^\n]{0,60}[,:])\n(?=\S)/im, '$1\n\n')
     .trim();
 }
 
