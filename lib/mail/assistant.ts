@@ -31,12 +31,58 @@ export type MailBrief = {
   model: string;
 };
 
+/**
+ * What the assistant believes it is answering.
+ *
+ * This is shown to the person before the text, because the failure that matters
+ * is not a badly written reply — it is a confident reply to a misread question.
+ * If the understanding is wrong, the draft will be wrong in a way no amount of
+ * good prose can rescue, and the reader can see that in three seconds here.
+ */
+export type ReadbackOfMessage = {
+  /** What the sender is actually asking for, in one sentence, in our words. */
+  theyWant: string;
+  /** Facts taken from the message or its attachments — figures, dates, references. */
+  establishedFacts: string[];
+  /** What a reply must address to be complete. One line per point. */
+  mustAddress: string[];
+  /** Tone the reply should strike, derived from who wrote and how. */
+  tone: string;
+  /** Anything genuinely unknown that the reply must not guess at. */
+  dontGuess: string[];
+  /** True when the message is routine enough that a short reply is the right answer. */
+  isRoutine: boolean;
+};
+
+/** A fact the firm already holds about this client, offered to the writer. */
+export type ClientFact = { label: string; value: string };
+
+/** A quotation or invoice the firm has already issued, for reuse in a draft. */
+export type FirmDocument = {
+  kind: 'quotation' | 'invoice';
+  number: string;
+  clientName: string;
+  service: string;
+  currency: string;
+  total: number;
+  issued: string | null;
+  status: string;
+  /** Rendered as a short block the model may quote verbatim. */
+  lines?: Array<{ description: string; quantity: number; unitPrice: number }>;
+  validUntil?: string | null;
+  paymentTerms?: string | null;
+};
+
 export type DraftResult = {
   subject: string;
   /** Plain-text body, ready to become a MIME message. */
   text: string;
   html: string | null;
   model: string;
+  /** What it understood before writing. Shown to the reader. */
+  readback: ReadbackOfMessage;
+  /** Which facts it was allowed to draw on. Provenance, not decoration. */
+  groundedIn: string[];
 };
 
 export class AssistantUnavailable extends Error {
@@ -173,15 +219,128 @@ export async function summariseMessage(input: {
  * Given the thread, a goal, and the firm's voice. The output is text for a
  * draft — never addressed to a real recipient by this function, and never sent.
  */
-export async function draftReply(input: {
-  /** The thread being answered, oldest first, already trimmed. */
+/* ==========================================================================
+ * Understand, then write.
+ *
+ * The old flow sent the thread and a goal to the model and asked for a reply.
+ * It worked, in the sense that words came back. It did not work in the sense
+ * that matters: nothing in it could tell whether the model had understood the
+ * message, because there was no step where it had to say.
+ *
+ * So drafting is now two calls. The first reads the message, its attachments
+ * and the firm's own records and states what it believes the sender wants, what
+ * a complete answer must cover, and what it must not guess at. That reading is
+ * returned to the person alongside the draft, because the failure worth guarding
+ * against is not clumsy prose — it is a fluent reply to the wrong question.
+ *
+ * The second call writes, with the reading in front of it and a quality contract
+ * it is told to meet. Nothing in either call may invent a figure: the amounts
+ * that appear in a reply to an invoice come from the invoice, and the figures in
+ * a quotation come from the quotation already on file.
+ * ========================================================================== */
+
+/** Strip the two things models do to prose that a client will notice. */
+function tidyBody(value: string): string {
+  return value
+    .replace(/\r\n/g, '\n')
+    // Markdown that leaked through: asterisks around words, leading #, bullet dots.
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/(^|\s)\*(?!\s)([^*\n]+)\*(?=\s|$)/g, '$1$2')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Step one: what does this message actually want?
+ *
+ * Deliberately a separate call. If the model wrote the reply in the same breath
+ * it would commit to an interpretation before stating it, and a stated
+ * interpretation is the only thing a reader can check.
+ */
+export async function readMessage(input: {
+  subject: string | null;
+  fromName: string | null;
+  fromAddress: string | null;
+  receivedAt: string | null;
+  body: string;
+  /** Text read out of the attachments, already formatted with file headers. */
+  attachments?: string | null;
+  /** Facts from BKM records — prior work with this client, outstanding items. */
+  clientContext?: ClientFact[];
+  /** The employee's instruction for this particular reply, if they gave one. */
+  goal?: string;
+}): Promise<{ readback: ReadbackOfMessage; model: string }> {
+  const facts = (input.clientContext ?? [])
+    .map((fact) => `- ${fact.label}: ${fact.value}`)
+    .join('\n');
+
+  const { data, model } = await askJson<ReadbackOfMessage>({
+    system: [
+      'You are reading a business email for a Kenyan audit, tax and advisory firm before a colleague replies to it.',
+      'Your entire job here is comprehension, not composition.',
+      'Read the message text AND any attachment text. The attachment is usually the substance: an invoice, a schedule,',
+      'a set of accounts, a signed letter. If the covering line says "please see attached", the message is the attachment.',
+      'Work out what the sender is actually asking for — including when they have not asked directly. A client who writes',
+      '"we have not received the report" is asking for the report and is mildly annoyed; say so in `tone`, not in `theyWant`.',
+      'Quote figures, dates and references EXACTLY as written, with their currency and their formatting.',
+      'If something a reply would obviously need is missing from both the message and the records, put it in `dontGuess`',
+      'rather than inventing a plausible value. Never fill a gap with a guess.',
+      'Return JSON only, with these keys:',
+      'theyWant (string, one sentence, plain),',
+      'establishedFacts (array of strings, only facts written in the message, its attachments or the records),',
+      'mustAddress (array of strings, each a point a complete reply has to cover — 1 to 5 items, no padding),',
+      'tone (string, e.g. "warm and brief, client is a long-standing audit client"),',
+      'dontGuess (array of strings, things genuinely unknown that the reply must not invent; may be empty),',
+      'isRoutine (boolean, true when a short acknowledgement is genuinely the right answer).',
+    ].join(' '),
+    user: [
+      `From: ${input.fromName ?? input.fromAddress ?? 'unknown'} <${input.fromAddress ?? ''}>`,
+      `Subject: ${input.subject ?? '(no subject)'}`,
+      `Received: ${input.receivedAt ?? 'unknown'}`,
+      input.goal ? `\nThe colleague has asked for this reply to: ${input.goal}` : '',
+      input.clientContext?.length ? `\nWhat BKM already holds about this client:\n${facts}` : '',
+      '',
+      'MESSAGE:',
+      trim(input.body, 6000) || '(empty body)',
+      input.attachments ? `\n${input.attachments}` : '',
+    ].join('\n'),
+    maxTokens: 1400,
+  });
+
+  // A model that returns nothing useful must not become an empty readback on
+  // screen; give the reader something true and modest instead.
+  const readback: ReadbackOfMessage = {
+    theyWant: String(data.theyWant ?? '').trim() || 'The message requires a reply.',
+    establishedFacts: Array.isArray(data.establishedFacts) ? data.establishedFacts.map(String).slice(0, 10) : [],
+    mustAddress: Array.isArray(data.mustAddress) ? data.mustAddress.map(String).slice(0, 6) : [],
+    tone: String(data.tone ?? '').trim() || 'professional and courteous',
+    dontGuess: Array.isArray(data.dontGuess) ? data.dontGuess.map(String).slice(0, 6) : [],
+    isRoutine: data.isRoutine === true,
+  };
+  return { readback, model };
+}
+
+/**
+ * Step two: write something worth sending.
+ *
+ * The standard here is deliberately high and stated in concrete terms, because
+ * "write a good email" produces the same flat paragraph every time. What is
+ * asked for is a reply that answers everything at once, uses the client's own
+ * references, and leaves nothing for them to chase.
+ */
+export async function writeDraft(input: {
+  readback: ReadbackOfMessage;
   thread: Array<{ from: string; to: string; subject: string | null; date: string | null; body: string }>;
-  /** What the employee wants the message to achieve. */
   goal: string;
-  /** "reply" continues a thread; "proposal" writes a fresh outbound document. */
-  kind: 'reply' | 'proposal';
+  kind: 'reply' | 'quotation' | 'invoice';
   senderName: string;
   senderRole: string;
+  /** Firm records the draft may draw on: prior quotations, invoices, engagement facts. */
+  firmDocuments?: FirmDocument[];
+  clientContext?: ClientFact[];
+  /** Free-form notes the employee typed — service scope for a quotation, milestones for an invoice. */
+  scopeNotes?: string;
 }): Promise<DraftResult> {
   const threadText = input.thread
     .slice(-6)
@@ -197,92 +356,114 @@ export async function draftReply(input: {
     )
     .join('\n\n');
 
-  const { data, model } = await askJson<{ subject: string; body: string }>({
+  const documents = (input.firmDocuments ?? [])
+    .map((doc) => {
+      const lines = (doc.lines ?? [])
+        .map((line) => `    · ${line.description} — ${line.quantity} × ${doc.currency} ${line.unitPrice}`)
+        .join('\n');
+      return [
+        `${doc.kind.toUpperCase()} ${doc.number} · ${doc.clientName} · ${doc.service}`,
+        `  Status: ${doc.status}${doc.issued ? ` · issued ${doc.issued}` : ''}`,
+        doc.validUntil ? `  Valid until: ${doc.validUntil}` : '',
+        doc.paymentTerms ? `  Payment terms: ${doc.paymentTerms}` : '',
+        `  Total: ${doc.currency} ${doc.total}`,
+        lines,
+      ].filter(Boolean).join('\n');
+    })
+    .join('\n\n');
+
+  const facts = (input.clientContext ?? []).map((fact) => `- ${fact.label}: ${fact.value}`).join('\n');
+
+  const shape: Record<typeof input.kind, string> = {
+    reply:
+      'a reply inside an existing thread. Answer it fully. Do not restate the client\'s message back to them, and do not open with "Thank you for your email".',
+    quotation:
+      'a covering email that presents a quotation. Open with why the work matters to them, then the scope and the figure, then the validity date and the next step. Every figure must come from the quotation supplied — if a figure is not supplied, write "[amount to confirm]" rather than a number of your own.',
+    invoice:
+      'a covering email that presents an invoice. State the invoice number, the amount due, the due date and how to pay, in that order and without padding. Every figure must come from the invoice supplied — never compute or estimate one.',
+  };
+
+  const { data, model } = await askJson<{ subject: string; body: string; usedFacts?: string[] }>({
     system: [
-      `You draft email for ${input.senderName} (${input.senderRole}) at BenKim Associates,`,
-      'an audit, tax and advisory firm in Nairobi, Kenya.',
-      'Write in British English, in a plain professional register: courteous, direct, no flattery, no filler.',
-      'Do not invent facts, figures, dates, fees, references or commitments. If the goal needs a fact that is',
-      'not in the thread, refer to it as something to be confirmed rather than making one up.',
-      'Use a greeting and a sign-off. Address the recipient by the name in the thread if one appears.',
-      /* A model asked to sign a message will happily write "[Your Name]" and
-       * consider the job done. A draft that goes out with a placeholder in the
-       * signature is worse than no draft, because it is the kind of thing a
-       * person sends without re-reading. The name and role are facts we hold;
-       * they go in the prompt and they are checked for afterwards. */
-      `Sign off as ${input.senderName}, ${input.senderRole}, BenKim Associates. Never use a placeholder such as`,
-      '"[Your Name]", "[Name]" or "XX" anywhere in the message — write the real name or leave the signature to one line.',
-      'Return JSON only with keys: subject (string) and body (string, plain text with real line breaks,',
-      'no markdown, no asterisks, no bullet characters).',
-      input.kind === 'proposal'
-        ? 'This is a proposal or a new outbound message, not a reply. Make the subject fit a fresh message.'
-        : 'This is a reply within an existing thread.',
-    ].join(' '),
-    user: [
-      `The employee wants this message to: ${input.goal}`,
+      `You are writing on behalf of ${input.senderName}, ${input.senderRole}, at BenKim Associates,`,
+      'an audit, tax and advisory firm in Nairobi, Kenya. The reader is a client or a professional contact.',
       '',
-      'The thread so far:',
-      threadText || '(this is a new message with no prior thread)',
+      'WRITE TO THIS STANDARD:',
+      '1. Answer everything the message asked, in the order it matters to them. Nothing left for them to chase.',
+      '2. Use their words for their own references — their invoice number, their entity name, their dates, exactly as written.',
+      '3. Where the firm already holds the fact, use it. A reply that quietly knows the client\'s engagement history reads as attention.',
+      '4. Lead with the answer. Explanation after, and only if it earns its place.',
+      '5. Short sentences. No filler: no "I hope this email finds you well", no "Please do not hesitate to contact me",',
+      '   no "kindly", no "as per", no "we wish to inform you". These read as templates and clients can feel it.',
+      '6. Say what happens next, who does it, and by when — if and only if that is genuinely known.',
+      '7. Every figure, date and reference must come from the material supplied. If something needed is not there,',
+      '   write a clearly marked placeholder in square brackets rather than inventing it.',
+      '8. Write in British English. Plain professional register: courteous, direct, warm without being familiar.',
+      bytesToNote(input.readback.isRoutine),
+      '',
+      'LENGTH: as long as it needs to be and no longer. Most good replies to a business email are 80–160 words.',
+      'A quotation covering note is usually 120–200. Never pad to look thorough.',
+      '',
+      `Sign off as ${input.senderName}, ${input.senderRole}, BenKim Associates.`,
+      'Never write a placeholder in the signature such as "[Your Name]" — the real name is above.',
+      `Return JSON only with keys: subject (string), body (string, plain text with real line breaks, no markdown,`,
+      'no asterisks, no bullet characters), usedFacts (array of strings naming the supplied facts you relied on).',
     ].join('\n'),
-    maxTokens: 1600,
+    user: [
+      `WHAT YOU UNDERSTOOD: ${input.readback.theyWant}`,
+      input.readback.mustAddress.length ? `A complete reply must cover:\n${input.readback.mustAddress.map((line) => `- ${line}`).join('\n')}` : '',
+      input.readback.establishedFacts.length ? `Facts established from the message and attachments:\n${input.readback.establishedFacts.map((line) => `- ${line}`).join('\n')}` : '',
+      input.readback.dontGuess.length ? `DO NOT INVENT (not stated anywhere):\n${input.readback.dontGuess.map((line) => `- ${line}`).join('\n')}` : '',
+      `TONE: ${input.readback.tone}`,
+      '',
+      `THIS DRAFT IS: ${shape[input.kind]}`,
+      input.goal ? `\nThe colleague wants it to: ${input.goal}` : '',
+      input.scopeNotes ? `\nScope notes from the colleague (use these for the work described):\n${input.scopeNotes}` : '',
+      input.clientContext?.length ? `\nWHAT BKM ALREADY HOLDS ABOUT THIS CLIENT:\n${facts}` : '',
+      documents ? `\nTHE FIRM'S OWN DOCUMENTS — quote these figures exactly, do not recalculate:\n${documents}` : '',
+      '',
+      'THE THREAD SO FAR:',
+      threadText || '(a new message with no prior thread)',
+    ].filter(Boolean).join('\n'),
+    maxTokens: 2000,
   });
 
-  let text = String(data.body ?? '').trim();
+  let text = tidyBody(String(data.body ?? ''));
   if (!text) throw new Error('The AI model returned an empty draft.');
 
   /* Enforce the signature in code, not by asking politely.
    *
    * The first draft this feature produced for a real user ended "Kind regards,
    * [Your Name], BenKim Associates". A prompt that forbids placeholders reduces
-   * the chance; only a substitution removes it. The name is known, so anything
-   * still shaped like a placeholder is replaced with it and the remaining
-   * variants are collapsed.
+   * the chance; only a substitution removes it.
    */
   if (input.senderName) {
-    const placeholders = /\[\s*(your\s*)?name\s*\]|\{\{\s*(your\s*)?name\s*\}\}|\byour\s+name\b(?=\s*[,.]?\s*$)/gi;
-    if (placeholders.test(text)) {
-      text = text
-        .replace(/\[\s*(your\s*)?name\s*\]/gi, input.senderName)
-        .replace(/\{\{\s*(your\s*)?name\s*\}\}/gi, input.senderName);
-    }
-    // "[Company]" and similar empty brackets are never acceptable in an outgoing
-    // message either; the firm's name is not in question.
-    text = text.replace(/\[\s*(your\s*)?(company|firm|organisation|organization)\s*\]/gi, 'BenKim Associates');
+    text = text
+      .replace(/\[\s*(your\s*)?name\s*\]/gi, input.senderName)
+      .replace(/\{\{\s*(your\s*)?name\s*\}\}/gi, input.senderName)
+      .replace(/\[\s*(your\s*)?(company|firm|organisation|organization)\s*\]/gi, 'BenKim Associates');
   }
 
-  // A plain-text body is the deliverable. HTML is generated from it by escaping
-  // and keeping line breaks, so the two parts can never disagree — no second
-  // model call, no chance of the HTML saying something the text does not.
+  // Deterministic HTML from the text, so the two parts can never disagree.
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#1f2937">${text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .split(/\n{2,}/)
+    .split(/\n\n+/)
     .map((paragraph) => `<p style="margin:0 0 12px">${paragraph.replace(/\n/g, '<br />')}</p>`)
     .join('')}</div>`;
 
-  return {
-    subject: String(data.subject ?? input.thread[input.thread.length - 1]?.subject ?? 'Message from BKM').trim(),
-    text,
-    html,
-    model,
-  };
+  const usedFacts = Array.isArray(data.usedFacts) ? data.usedFacts.map(String).slice(0, 8) : [];
+
+  return { subject: String(data.subject ?? '').trim() || 'Re:', text, html, model, readback: input.readback, groundedIn: usedFacts };
 }
 
-/* ------------------------------------------------------------------------- *
- * Triage: does this message need a reply?
- *
- * The employee's ask was specific — "identify emails that need replies and ones
- * that don't, eg an email from spotify about an ad". So this is a decision, not
- * a summary, and it drives everything downstream: whether to notify, whether to
- * draft, whether to auto-reply while on leave.
- *
- * Getting it wrong in either direction is costly. Call a client's question
- * "no reply needed" and it goes unanswered. Call a newsletter "needs a reply"
- * and the assistant drafts nonsense three times a day and the employee stops
- * trusting the badge — which is worse, because then the real one gets ignored
- * too.
- * ------------------------------------------------------------------------- */
+/** One sentence of length guidance that changes the ask, not just the tone. */
+function bytesToNote(isRoutine: boolean): string {
+  return isRoutine
+    ? '9. This one is routine. Two or three sentences is the correct length — a long reply here would look like padding.'
+    : '9. This one carries weight. Give it the room it needs, but earn every sentence.';
+}
 
 export type TriageVerdict = {
   /** True when a human must answer this for the firm to behave correctly. */

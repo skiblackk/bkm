@@ -4,7 +4,7 @@ import { getConnection } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { getMessageBody, listMessages, sendMessage, validAddress, inboxVersion, createDraft, MailProviderError } from '@/lib/mail/gmail';
 import { saveMessages } from '@/lib/mail/store';
-import { draftReply, looksLikeBulk, triageMessage, type TriageVerdict } from '@/lib/mail/assistant';
+import { readMessage, writeDraft, looksLikeBulk, triageMessage, type TriageVerdict } from '@/lib/mail/assistant';
 import { sendPushToProfile } from '@/lib/push';
 
 /**
@@ -353,14 +353,30 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
          */
         if (settings.auto_draft && verdict.needsReply && verdict.category !== 'marketing' && modelCalls < MAX_MODEL_CALLS_PER_RUN) {
           try {
-            const draft = await draftReply({
-              thread: [{
-                from: body.fromAddress ?? 'unknown',
-                to: resolved.emailAddress,
-                subject: body.subject,
-                date: body.sentAt ?? null,
-                body: body.textBody || '',
-              }],
+            /* The same two steps the panel uses, on the same standard.
+             *
+             * An automatic draft is read by a person before it is sent, so it is
+             * held to the same rule as a requested one: understand first, then
+             * write. A sweep that skips the reading step produces the flat
+             * acknowledgement that makes people stop opening drafts.
+             */
+            const threadEntry = {
+              from: body.fromAddress ?? 'unknown',
+              to: resolved.emailAddress,
+              subject: body.subject,
+              date: body.sentAt ?? null,
+              body: body.textBody || '',
+            };
+            const reading = await readMessage({
+              subject: body.subject,
+              fromName: null,
+              fromAddress: body.fromAddress ?? null,
+              receivedAt: body.sentAt ?? null,
+              body: threadEntry.body,
+            });
+            const draft = await writeDraft({
+              readback: reading.readback,
+              thread: [threadEntry],
               goal: 'Reply briefly and professionally. Confirm receipt, answer the question if the message contains one, and state the next step. Do not invent facts, figures or commitments that are not in the message.',
               kind: 'reply',
               senderName: profileName,

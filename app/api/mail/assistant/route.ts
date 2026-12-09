@@ -4,7 +4,8 @@ import { isPermissionError } from '@/lib/permissions';
 import { getConnection, readRefreshToken, recordMailActivity } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { getMessageBody, createDraft, MailProviderError } from '@/lib/mail/gmail';
-import { summariseMessage, draftReply, AssistantUnavailable } from '@/lib/mail/assistant';
+import { summariseMessage, readMessage, writeDraft, AssistantUnavailable } from '@/lib/mail/assistant';
+import { mailContextFor } from '@/lib/mail/context';
 import { attachmentPrompt, readAttachments } from '@/lib/mail/attachments';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 
@@ -42,6 +43,8 @@ export async function POST(request: Request) {
       kind?: string;
       /** false = summarise the message only, ignoring its attachments. */
       withAttachments?: boolean;
+      /** Free-form scope notes for a quotation or invoice covering email. */
+      scopeNotes?: string;
     };
 
     const action = String(body.action ?? '').trim();
@@ -166,7 +169,18 @@ export async function POST(request: Request) {
       );
     }
 
-    const kind = body.kind === 'proposal' ? 'proposal' : 'reply';
+    /* Three document kinds now, and each has its own contract.
+     *
+     *   reply     — answer the message in front of us.
+     *   quotation — present a quotation; every figure comes from a quotation on file.
+     *   invoice   — present an invoice; every figure comes from an invoice on file.
+     *
+     * `proposal` was the old name and is still accepted so an open tab does not
+     * break; it writes a covering email for work, which is what a quotation is.
+     */
+    const kind: 'reply' | 'quotation' | 'invoice' =
+      body.kind === 'invoice' ? 'invoice' : body.kind === 'quotation' || body.kind === 'proposal' ? 'quotation' : 'reply';
+    const scopeNotes = String(body.scopeNotes ?? '').trim().slice(0, 2000);
     const thread: Array<{ from: string; to: string; subject: string | null; date: string | null; body: string }> = [];
 
     const messageId = String(body.messageId ?? '').trim();
@@ -239,12 +253,48 @@ export async function POST(request: Request) {
     const sessionName = session.name;
     const sessionRole = session.role;
 
-    const draft = await draftReply({
+    /* What BKM already holds about whoever wrote to us.
+     *
+     * Read before writing, from our own tables, and only what this person is
+     * allowed to see. An empty result is normal — a first enquiry gets answered
+     * as a first enquiry, not with an invented history.
+     */
+    const context = await mailContextFor({
+      fromAddress: thread[0]?.from ?? null,
+      canSeeFinance: hasPermission(session, 'view_finance'),
+    });
+
+    /* STEP ONE — understand.
+     *
+     * The reading is a separate model call so that the model has to commit to an
+     * interpretation before it writes a word. It is returned to the reader, and
+     * an incorrect reading is visible in three seconds instead of being buried
+     * under fluent prose that answers the wrong question.
+     */
+    const reading = await readMessage({
+      subject: thread[0]?.subject ?? null,
+      fromName: null,
+      fromAddress: thread[0]?.from ?? null,
+      receivedAt: thread[0]?.date ?? null,
+      body: thread.map((entry) => entry.body).join('\n\n'),
+      attachments: thread.some((entry) => entry.body.includes('ATTACHMENTS ON THIS MESSAGE'))
+        ? thread.map((entry) => entry.body).join('\n\n')
+        : null,
+      clientContext: context.facts,
+      goal,
+    });
+
+    /* STEP TWO — write, to a stated standard, from the reading and the records. */
+    const draft = await writeDraft({
+      readback: reading.readback,
       thread,
       goal,
       kind,
       senderName: sessionName,
       senderRole: sessionRole,
+      firmDocuments: kind === 'reply' ? context.documents.slice(0, 2) : context.documents.slice(0, 4),
+      clientContext: context.facts,
+      scopeNotes,
     });
 
     // Recipients are taken from the thread, never from the model: a drafted
@@ -258,6 +308,8 @@ export async function POST(request: Request) {
       // not invent a recipient to make a draft file.
       return NextResponse.json({
         draft: { subject: draft.subject, text: draft.text, model: draft.model },
+        readback: draft.readback,
+        groundedIn: draft.groundedIn,
         saved: false,
         reason: 'No recipient could be determined, so the message was not saved as a draft. Copy the text or start from a message in the thread.',
         sendAllowed,
@@ -303,7 +355,7 @@ export async function POST(request: Request) {
         category: 'mail_draft_ready',
         priority: 'normal',
         title: `Draft ready — ${recipients[0]}`.slice(0, 160),
-        body: `A reply to "${(sourceSubject || 'your message').slice(0, 120)}" is written and waiting. Read it, then send it yourself — nothing has been sent.`.slice(0, 500),
+        body: `A reply to "${(sourceSubject || 'your message').slice(0, 100)}" is written. What it understood: ${draft.readback.theyWant.slice(0, 220)}`.slice(0, 500),
         link_path: draftLink.slice(0, 500),
         related_type: 'mail',
         dedupe_key: `mail-draft-${saved.draftId}`,
@@ -324,6 +376,11 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       draft: { subject: kind === 'reply' ? replySubject : draft.subject, text: draft.text, model: draft.model },
+      // What it understood, and which of our own facts it used. The pair is the
+      // difference between "a reply appeared" and "a reply that read the file".
+      readback: draft.readback,
+      groundedIn: draft.groundedIn,
+      client: context.client,
       saved: true,
       draftId: saved.draftId,
       recipient: recipients[0],

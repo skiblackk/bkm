@@ -147,7 +147,19 @@ export default function MailInbox({
   const [briefError, setBriefError] = useState('');
   const [draftGoal, setDraftGoal] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
-  const [drafted, setDrafted] = useState<{ subject: string; text: string; recipient: string; model: string; canSend: boolean } | null>(null);
+  type Readback = {
+    theyWant: string; establishedFacts: string[]; mustAddress: string[];
+    tone: string; dontGuess: string[]; isRoutine: boolean;
+  };
+  const [drafted, setDrafted] = useState<{
+    subject: string; text: string; recipient: string; model: string; canSend: boolean;
+    readback: Readback | null; groundedIn: string[];
+  } | null>(null);
+  /* What kind of document to write. A reply answers the message; a quotation or
+     an invoice is presented BY a covering email, and its figures come from the
+     register, never from the model. */
+  const [draftKind, setDraftKind] = useState<'reply' | 'quotation' | 'invoice'>('reply');
+  const [scopeNotes, setScopeNotes] = useState('');
   /* The reply box is the last thing in a long panel. Without this the draft
    * rendered just below the fold and the button appeared to do nothing, which is
    * indistinguishable from a failure. */
@@ -350,7 +362,12 @@ export default function MailInbox({
       const response = await fetch('/api/mail/assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'draft', connectionId, messageId: selectedId, goal: draftGoal.trim(), kind: 'reply' }),
+        body: JSON.stringify({
+          action: 'draft', connectionId, messageId: selectedId,
+          goal: draftGoal.trim(),
+          kind: draftKind,
+          scopeNotes: scopeNotes.trim() || undefined,
+        }),
       });
       const payload = await response.json().catch(() => ({}));
       if (response.status === 409 && payload.needsReconnect) { onNeedsReconnect(); return; }
@@ -367,6 +384,8 @@ export default function MailInbox({
         recipient: payload.recipient ?? '',
         model: payload.draft.model,
         canSend: payload.sendAllowed === true,
+        readback: payload.readback ?? null,
+        groundedIn: payload.groundedIn ?? [],
       });
     } catch {
       setBriefError('The assistant could not be reached.');
@@ -387,6 +406,8 @@ export default function MailInbox({
     setBriefError('');
     setDrafted(null);
     setDraftGoal('');
+    setScopeNotes('');
+    setDraftKind('reply');
 
     // Optimistic local read marker: the list should not keep showing bold while
     // the body loads, but the truth still comes from the provider below.
@@ -879,15 +900,47 @@ export default function MailInbox({
                     )}
 
                     <div className="mt-3 border-t border-line pt-3">
-                      <label className="text-[10px] font-bold uppercase tracking-[0.1em] text-slate-500">
-                        Write a reply
-                      </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-[10px] font-bold uppercase tracking-[0.1em] text-slate-500">
+                          {draftKind === 'reply' ? 'Write a reply' : draftKind === 'quotation' ? 'Write a quotation' : 'Write an invoice'}
+                        </label>
+                        {/* What is being written. A reply answers this message; the
+                            other two present a document the register already holds,
+                            so their figures are quoted, never generated. */}
+                        <div className="flex gap-1" role="group" aria-label="Document type">
+                          {([['reply', 'Reply'], ['quotation', 'Quotation'], ['invoice', 'Invoice']] as const).map(([value, label]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              onClick={() => setDraftKind(value)}
+                              aria-pressed={draftKind === value}
+                              className={`rounded px-2 py-1 text-[9.5px] font-bold uppercase tracking-wide transition ${
+                                draftKind === value ? 'bg-navy text-white' : 'border border-line bg-white text-slate-500 hover:border-gold'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                       <textarea
                         value={draftGoal}
                         onChange={(event) => setDraftGoal(event.target.value)}
-                        placeholder="What should it say? e.g. ask for the missing bank statements by Friday"
+                        placeholder={draftKind === 'reply'
+                          ? 'What should it say? e.g. ask for the missing bank statements by Friday'
+                          : draftKind === 'quotation'
+                            ? 'What is the work? e.g. annual audit for FY2026, field work in March'
+                            : 'What needs saying? e.g. send the invoice and note the payment date'}
                         className="mt-1.5 min-h-14 w-full rounded-md border border-line px-2 py-1.5 text-[11px] leading-5 outline-none focus:border-navy/40"
                       />
+                      {draftKind !== 'reply' && (
+                        <textarea
+                          value={scopeNotes}
+                          onChange={(event) => setScopeNotes(event.target.value)}
+                          placeholder="Scope notes (optional) — what the work covers, in your words. The figures come from the register, not from here."
+                          className="mt-1.5 min-h-12 w-full rounded-md border border-line bg-canvas px-2 py-1.5 text-[10.5px] leading-5 outline-none focus:border-navy/40"
+                        />
+                      )}
                       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                         <p className="text-[9.5px] leading-4 text-slate-400">
                           Saves to your own Gmail <span className="font-semibold">Drafts</span>. Nothing is sent.
@@ -914,6 +967,48 @@ export default function MailInbox({
                             </div>
                             <span className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[9px] font-bold text-teal-700">SAVED TO DRAFTS</span>
                           </div>
+                          {/* What it understood comes BEFORE the draft.
+                              A fluent reply to a misread question is the failure
+                              worth catching, and it can only be caught here. */}
+                          {drafted.readback && (
+                            <div className="mt-2 rounded border border-slate-300 bg-white p-2">
+                              <p className="text-[9px] font-bold uppercase tracking-[0.1em] text-slate-500">It read the message as</p>
+                              <p className="mt-1 text-[10.5px] font-semibold leading-4 text-navy">{drafted.readback.theyWant}</p>
+
+                              {drafted.readback.mustAddress.length > 0 && (
+                                <div className="mt-1.5">
+                                  <p className="text-[9px] font-bold uppercase tracking-[0.08em] text-slate-400">The reply covers</p>
+                                  <ul className="mt-0.5 space-y-0.5">
+                                    {drafted.readback.mustAddress.map((line, index) => (
+                                      <li key={index} className="flex gap-1 text-[10px] leading-4 text-slate-600">
+                                        <span className="text-teal-600">✓</span><span>{line}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+
+                              {drafted.readback.establishedFacts.length > 0 && (
+                                <div className="mt-1.5">
+                                  <p className="text-[9px] font-bold uppercase tracking-[0.08em] text-slate-400">Facts it took from the message</p>
+                                  <p className="mt-0.5 text-[10px] leading-4 text-slate-600">{drafted.readback.establishedFacts.join(' · ')}</p>
+                                </div>
+                              )}
+
+                              {drafted.readback.dontGuess.length > 0 && (
+                                <div className="mt-1.5 rounded bg-amber-50 px-1.5 py-1">
+                                  <p className="text-[9px] font-bold uppercase tracking-[0.08em] text-amber-700">Not stated — it did not invent these</p>
+                                  <p className="mt-0.5 text-[10px] leading-4 text-amber-900">{drafted.readback.dontGuess.join(' · ')}</p>
+                                </div>
+                              )}
+
+                              <p className="mt-1.5 text-[9px] leading-4 text-slate-400">
+                                Tone: {drafted.readback.tone}{drafted.readback.isRoutine ? ' · treated as routine, so kept short' : ''}
+                                {drafted.groundedIn.length ? ` · used ${drafted.groundedIn.length} firm record${drafted.groundedIn.length === 1 ? '' : 's'}` : ' · no prior client records matched'}
+                              </p>
+                            </div>
+                          )}
+
                           <p className="mt-1.5 text-[11px] font-semibold text-teal-900">{drafted.subject}</p>
                           <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap rounded border border-teal-200 bg-white/70 p-2 text-[10.5px] leading-5 text-teal-900">{drafted.text}</p>
 
