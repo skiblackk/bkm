@@ -178,12 +178,14 @@ export default function BridgeWorkspace() {
 
   return <div className="space-y-6">
     <div className="panel p-6">
-      <div className="eyebrow">Administrator only</div>
+      <div className="eyebrow">Granted access only</div>
       <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-navy">System bridge</h2>
       <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
         The connection between this system and <span className="font-semibold text-navy">AgentPlus</span>. It carries
         error reports in one direction and a restorable copy of this system in the other. No client account can see
-        this page, its keys, or anything it holds.
+        this page, its keys, or anything it holds — and neither can an administrator by default. Access is the
+        <span className="font-semibold text-navy"> manage_system_bridge</span> permission, granted to named people,
+        because this holds the key that can copy the whole database.
       </p>
       <div className="mt-4 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
         <span className="flex items-center gap-1.5 rounded-full bg-canvas px-2.5 py-1 font-semibold text-navy"><Plug size={12} /> {AGENTPLUS_URL}</span>
