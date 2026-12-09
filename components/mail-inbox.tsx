@@ -147,7 +147,11 @@ export default function MailInbox({
   const [briefError, setBriefError] = useState('');
   const [draftGoal, setDraftGoal] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
-  const [drafted, setDrafted] = useState<{ subject: string; text: string; recipient: string; model: string } | null>(null);
+  const [drafted, setDrafted] = useState<{ subject: string; text: string; recipient: string; model: string; canSend: boolean } | null>(null);
+  /* The reply box is the last thing in a long panel. Without this the draft
+   * rendered just below the fold and the button appeared to do nothing, which is
+   * indistinguishable from a failure. */
+  const draftResultRef = useRef<HTMLDivElement | null>(null);
   // The send confirmation. Editing is allowed here precisely because a model
   // wrote the first version: the last human to touch the text is the one whose
   // name is on it, and that should be true all the way to the outbox.
@@ -351,7 +355,19 @@ export default function MailInbox({
       const payload = await response.json().catch(() => ({}));
       if (response.status === 409 && payload.needsReconnect) { onNeedsReconnect(); return; }
       if (!response.ok) { setBriefError(payload.error ?? 'The assistant could not write a draft.'); return; }
-      setDrafted({ subject: payload.draft.subject, text: payload.draft.text, recipient: payload.recipient ?? '', model: payload.draft.model });
+      // Wait for React to paint the card, then bring it into view.
+      window.setTimeout(() => draftResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+      /* `sendAllowed` was returned by the route on every response and read by
+      * nothing, so the panel could not tell a person who may send from one who
+      * may not — and the way to send was a small secondary button under a
+      * paragraph of text. */
+      setDrafted({
+        subject: payload.draft.subject,
+        text: payload.draft.text,
+        recipient: payload.recipient ?? '',
+        model: payload.draft.model,
+        canSend: payload.sendAllowed === true,
+      });
     } catch {
       setBriefError('The assistant could not be reached.');
     } finally {
@@ -888,31 +904,44 @@ export default function MailInbox({
                       </div>
 
                       {drafted && (
-                        <div className="mt-2 rounded-md border border-teal-200 bg-teal-50 p-2.5">
-                          <p className="text-[10px] font-bold text-teal-900">
-                            Saved to your Drafts{drafted.recipient ? ` — addressed to ${drafted.recipient}` : ''}
-                          </p>
-                          <p className="mt-1 text-[10.5px] font-semibold text-teal-900">{drafted.subject}</p>
-                          <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-[10.5px] leading-5 text-teal-800">{drafted.text}</p>
-                          <div className="mt-2 flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSendTo(drafted.recipient);
-                                setSendSubject(drafted.subject);
-                                setSendText(drafted.text);
-                                setSendError('');
-                                setSentOk('');
-                                setSendOpen(true);
-                              }}
-                              className="rounded-md bg-navy px-2.5 py-1.5 text-[10px] font-bold text-white"
-                            >
-                              Review and send
-                            </button>
-                            <span className="text-[9.5px] leading-4 text-teal-700">
-                              Opens the message so you can read and change it before it leaves.
-                            </span>
+                        <div ref={draftResultRef} className="mt-2 scroll-mt-4 rounded-md border border-teal-300 bg-teal-50 p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-teal-800">Draft ready — not sent</p>
+                              <p className="mt-0.5 truncate text-[10.5px] font-semibold text-teal-900">
+                                {drafted.recipient ? `To ${drafted.recipient}` : 'No recipient found'}
+                              </p>
+                            </div>
+                            <span className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[9px] font-bold text-teal-700">SAVED TO DRAFTS</span>
                           </div>
+                          <p className="mt-1.5 text-[11px] font-semibold text-teal-900">{drafted.subject}</p>
+                          <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap rounded border border-teal-200 bg-white/70 p-2 text-[10.5px] leading-5 text-teal-900">{drafted.text}</p>
+
+                          {drafted.canSend ? (
+                            <div className="mt-2.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSendTo(drafted.recipient);
+                                  setSendSubject(drafted.subject);
+                                  setSendText(drafted.text);
+                                  setSendError('');
+                                  setSentOk('');
+                                  setSendOpen(true);
+                                }}
+                                className="flex w-full items-center justify-center gap-1.5 rounded-md bg-navy px-3 py-2 text-[11px] font-bold text-white transition hover:bg-navy-deep"
+                              >
+                                <Send size={13} /> Send this email
+                              </button>
+                              <p className="mt-1 text-center text-[9.5px] leading-4 text-teal-700">
+                                Opens it for you to read and change. Nothing leaves until you confirm there.
+                              </p>
+                            </div>
+                          ) : (
+                            <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[9.5px] leading-4 text-amber-900">
+                              Your account is not permitted to send from BKM Mail. The draft is in your own Gmail Drafts and you can send it there.
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1001,8 +1030,18 @@ export default function MailInbox({
                       const payload = await response.json().catch(() => ({}));
                       if (response.status === 409 && payload.needsReconnect) { onNeedsReconnect(); return; }
                       if (!response.ok) { setSendError(payload.error ?? 'The message was not sent.'); return; }
-                      setSentOk('Sent.');
-                      setTimeout(() => setSendOpen(false), 1200);
+                      /* Say where it went and what happens next, rather than
+                       * shutting the dialog 1.2 seconds later. "The box
+                       * disappeared" is not a confirmation; a sentence naming
+                       * the recipient and the audit trail is. */
+                      setSentOk(`Sent to ${sendTo.trim()}. It is in your Gmail Sent folder and recorded in the audit trail against your name.`);
+                      setDrafted(null);
+                      setDraftGoal('');
+                      setSendText('');
+                      setSendBusy(false);
+                      // Refresh counts so Sent and Drafts stop looking stale.
+                      window.setTimeout(() => { setSendOpen(false); setSentOk(''); refreshCurrent(); }, 4200);
+                      return;
                     } catch {
                       setSendError('The message was not sent — the request could not be completed.');
                     } finally {

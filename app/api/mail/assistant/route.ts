@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
-import { requirePermission } from '@/lib/auth';
+import { hasPermission, requirePermission } from '@/lib/auth';
 import { isPermissionError } from '@/lib/permissions';
 import { getConnection, readRefreshToken, recordMailActivity } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { getMessageBody, createDraft, MailProviderError } from '@/lib/mail/gmail';
 import { summariseMessage, draftReply, AssistantUnavailable } from '@/lib/mail/assistant';
 import { attachmentPrompt, readAttachments } from '@/lib/mail/attachments';
+import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -81,6 +82,15 @@ export async function POST(request: Request) {
       );
     }
 
+    /* May this person send from this mailbox?
+     *
+     * A draft is only half the job: the other half is the person reading it and
+     * sending it. `sendAllowed` used to be a hard-coded `false` on every branch,
+     * which the panel never read, so the interface had no way to know whether it
+     * could offer the send. It is a permission question, and now asked properly.
+     */
+    const sendAllowed = hasPermission(session, 'send_own_mail');
+
     /* ------------------------------------------------------------------ *
      * Summarise one message.
      * ------------------------------------------------------------------ */
@@ -134,7 +144,7 @@ export async function POST(request: Request) {
 
       return NextResponse.json({
         brief,
-        sendAllowed: false,
+        sendAllowed,
         // Said out loud rather than implied: "read 2 attachments" and "read none,
         // the invoice was a scan" are very different answers to the same click.
         attachments: {
@@ -247,7 +257,7 @@ export async function POST(request: Request) {
         draft: { subject: draft.subject, text: draft.text, model: draft.model },
         saved: false,
         reason: 'No recipient could be determined, so the message was not saved as a draft. Copy the text or start from a message in the thread.',
-        sendAllowed: false,
+        sendAllowed,
       });
     }
 
@@ -274,13 +284,53 @@ export async function POST(request: Request) {
       request,
     }).catch(() => undefined);
 
+    /* Tell the person, at the moment it happens.
+     *
+     * A draft that appears only in a panel below the fold, in a mailbox they are
+     * not looking at, is a draft they will forget. Writing to `notifications` is
+     * what puts it in the bell, on the phone, and through the push dispatcher —
+     * the same single row that every other alert in this system uses, so there is
+     * no second channel to maintain and no extra polling.
+     */
+    const admin = createSupabaseAdminClient();
+    if (admin) {
+      const draftLink = `/mail?connectionId=${encodeURIComponent(connection.id)}&message=${encodeURIComponent(messageId)}&draft=1`;
+      const { error: notifyError } = await admin.from('notifications').insert({
+        recipient_id: session.staffId,
+        category: 'mail_draft_ready',
+        priority: 'normal',
+        title: `Draft ready — ${recipients[0]}`.slice(0, 160),
+        body: `The assistant wrote a reply to "${(messageId ? draft.subject : draft.subject) || 'your message'}". Read it, then send it yourself.`.slice(0, 500),
+        link_path: draftLink.slice(0, 500),
+        related_type: 'mail',
+        dedupe_key: `mail-draft-${saved.draftId}`,
+      });
+      if (notifyError) {
+        // A missing notification must not lose the draft that was already made.
+        await recordMailActivity({
+          profileId: session.staffId,
+          connectionId: connection.id,
+          action: 'assistant_draft_notify_failed',
+          targetRef: saved.draftId,
+          outcome: 'error',
+          detail: notifyError.message,
+          request,
+        }).catch(() => undefined);
+      }
+    }
+
     return NextResponse.json({
       draft: { subject: kind === 'reply' ? replySubject : draft.subject, text: draft.text, model: draft.model },
       saved: true,
       draftId: saved.draftId,
       recipient: recipients[0],
-      sendAllowed: false,
-      note: 'Saved to your Gmail Drafts. Open it there to read it and send it yourself.',
+      sendAllowed,
+      // The thread facts the send route needs. Passing the Gmail id lets the
+      // provider thread the reply; it must never be mistaken for the row uuid.
+      thread: { inReplyTo: null, providerThreadId: saved.threadId },
+      note: sendAllowed
+        ? 'Saved to your Gmail Drafts. Read it, then send it when you are happy with it.'
+        : 'Saved to your Gmail Drafts. Your account is not permitted to send from BKM Mail, so it can be sent from Gmail itself.',
     });
   } catch (error) {
     if (isPermissionError(error)) {
