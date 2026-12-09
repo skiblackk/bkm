@@ -300,6 +300,14 @@ function tidyBody(value: string): string {
     .replace(/\n{3,}/g, '\n\n')
     // A greeting pressed against the body reads as a telegram. Letters breathe.
     .replace(/^(dear [^\n]{0,60}[,:]|hello [^\n]{0,60}[,:]|hi [^\n]{0,60}[,:])\n(?=\S)/im, '$1\n\n')
+    /* One firm, one name.
+     *
+     * The letterhead data still carries the older "BKM Associates" in places
+     * (quotation payment terms, some templates) while the firm signs as BenKim
+     * Associates. A client letter that uses both in the same paragraph reads as
+     * carelessness, so the draft is normalised to the name the firm signs. The
+     * underlying records are untouched — this is copy, not a rename. */
+    .replace(/\bBKM Associates\b/g, 'BenKim Associates')
     .trim();
 }
 
