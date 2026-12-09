@@ -153,7 +153,7 @@ export default function MailInbox({
   };
   const [drafted, setDrafted] = useState<{
     subject: string; text: string; recipient: string; model: string; canSend: boolean;
-    readback: Readback | null; groundedIn: string[];
+    readback: Readback | null; groundedIn: string[]; qualityNotes: string[];
   } | null>(null);
   /* What kind of document to write. A reply answers the message; a quotation or
      an invoice is presented BY a covering email, and its figures come from the
@@ -386,6 +386,7 @@ export default function MailInbox({
         canSend: payload.sendAllowed === true,
         readback: payload.readback ?? null,
         groundedIn: payload.groundedIn ?? [],
+        qualityNotes: payload.qualityNotes ?? [],
       });
     } catch {
       setBriefError('The assistant could not be reached.');
@@ -1011,6 +1012,17 @@ export default function MailInbox({
 
                           <p className="mt-1.5 text-[11px] font-semibold text-teal-900">{drafted.subject}</p>
                           <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap rounded border border-teal-200 bg-white/70 p-2 text-[10.5px] leading-5 text-teal-900">{drafted.text}</p>
+
+                          {drafted.qualityNotes.length > 0 && (
+                            <div className="mt-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5">
+                              <p className="text-[9px] font-bold uppercase tracking-[0.08em] text-amber-800">Check before sending</p>
+                              <ul className="mt-0.5 space-y-0.5">
+                                {drafted.qualityNotes.map((note, index) => (
+                                  <li key={index} className="text-[10px] leading-4 text-amber-900">· {note}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
 
                           {drafted.canSend ? (
                             <div className="mt-2.5">

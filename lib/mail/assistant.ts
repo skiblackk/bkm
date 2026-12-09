@@ -83,6 +83,8 @@ export type DraftResult = {
   readback: ReadbackOfMessage;
   /** Which facts it was allowed to draw on. Provenance, not decoration. */
   groundedIn: string[];
+  /** Structural faults that survived the repair pass. Empty when clean. */
+  qualityNotes: string[];
 };
 
 export class AssistantUnavailable extends Error {
@@ -399,7 +401,10 @@ export async function writeDraft(input: {
       '7. Every figure, date and reference must come from the material supplied. If something needed is not there,',
       '   write a clearly marked placeholder in square brackets rather than inventing it.',
       '8. Write in British English. Plain professional register: courteous, direct, warm without being familiar.',
-      bytesToNote(input.readback.isRoutine),
+      '8a. If the message and its attachment disagree — a date in the covering line against a date on the invoice,',
+      '    an amount against a schedule — say so plainly and ask which applies. Noticing that is the most useful thing',
+      '    a reply can do, and the client will notice that you noticed.',
+      lengthNote(input.readback.isRoutine),
       '',
       'LENGTH: as long as it needs to be and no longer. Most good replies to a business email are 80–160 words.',
       'A quotation covering note is usually 120–200. Never pad to look thorough.',
@@ -431,6 +436,53 @@ export async function writeDraft(input: {
   let text = tidyBody(String(data.body ?? ''));
   if (!text) throw new Error('The AI model returned an empty draft.');
 
+  /* One repair pass, with the specific fault named.
+   *
+   * Checking is cheap and deterministic; regenerating blind is neither. The
+   * first real draft after this feature shipped was three lines with no
+   * greeting and no signature — correct in content, wrong as a letter — so the
+   * faults are named back to the model and it gets one chance to fix them. If it
+   * still fails, the draft is returned with the fault attached rather than
+   * silently sent out in that state.
+   */
+  let quality: string[] = assessDraft(text, input.senderName);
+  if (quality.length) {
+    try {
+      const repaired = await askJson<{ subject: string; body: string }>({
+        system: [
+          'You are correcting a business email that failed a basic check before it goes to a client.',
+          'Fix exactly what is listed and change nothing else that is already right. Keep the facts identical —',
+          'do not add, remove or round any figure, date or reference.',
+          'Return JSON only with keys: subject (string) and body (string, plain text with real line breaks).',
+        ].join(' '),
+        user: [
+          'THE FAULTS:',
+          ...quality.map((line) => `- ${line}`),
+          '',
+          'THE EMAIL:',
+          text,
+          '',
+          `It must open by naming the recipient and close with: Kind regards, ${input.senderName}, ${input.senderRole}, BenKim Associates.`,
+          'It must be a complete, courteous letter — not a fragment.',
+        ].join('\n'),
+        maxTokens: 1600,
+      });
+      const repairedText = tidyBody(String(repaired.data.body ?? ''));
+      const repairedQuality = repairedText ? assessDraft(repairedText, input.senderName) : quality;
+      if (repairedText && repairedQuality.length < quality.length) {
+        text = input.senderName
+          ? repairedText
+              .replace(/\[\s*(your\s*)?name\s*\]/gi, input.senderName)
+              .replace(/\[\s*(your\s*)?(company|firm|organisation|organization)\s*\]/gi, 'BenKim Associates')
+          : repairedText;
+        quality = assessDraft(text, input.senderName);
+      }
+    } catch {
+      // A failed repair keeps the original draft and its known faults. Losing the
+      // draft over a cosmetic retry would be the worse outcome.
+    }
+  }
+
   /* Enforce the signature in code, not by asking politely.
    *
    * The first draft this feature produced for a real user ended "Kind regards,
@@ -455,14 +507,65 @@ export async function writeDraft(input: {
 
   const usedFacts = Array.isArray(data.usedFacts) ? data.usedFacts.map(String).slice(0, 8) : [];
 
-  return { subject: String(data.subject ?? '').trim() || 'Re:', text, html, model, readback: input.readback, groundedIn: usedFacts };
+  return {
+    subject: String(data.subject ?? '').trim() || 'Re:',
+    text,
+    html,
+    model,
+    readback: input.readback,
+    groundedIn: usedFacts,
+    // Named rather than hidden: a person about to send should know the draft
+    // skipped a greeting, if it did.
+    qualityNotes: quality,
+  };
 }
 
-/** One sentence of length guidance that changes the ask, not just the tone. */
-function bytesToNote(isRoutine: boolean): string {
+/**
+ * Length guidance that changes the ask, not just the tone.
+ *
+ * The first version of this line told the model a routine message wanted "two
+ * or three sentences". It obeyed literally: a three-line telegram with no
+ * greeting and no sign-off. Short is not the same as abrupt — a brief reply to a
+ * client still opens with their name and closes with yours.
+ */
+function lengthNote(isRoutine: boolean): string {
   return isRoutine
-    ? '9. This one is routine. Two or three sentences is the correct length — a long reply here would look like padding.'
+    ? '9. This one is routine, so keep the body to two or three sentences — but it is still a letter to a client: greet them by name and sign off properly. Brevity is not abruptness.'
     : '9. This one carries weight. Give it the room it needs, but earn every sentence.';
+}
+
+/**
+ * The structural contract, checked rather than hoped for.
+ *
+ * Greeting, body, sign-off. A model told to "be brief" will drop the greeting
+ * and the signature, and an email that arrives without either reads as a note
+ * from a system rather than a person. This is the cheap deterministic check; a
+ * failure is repaired once, with the specific fault named.
+ */
+export function assessDraft(text: string, senderName: string): string[] {
+  const problems: string[] = [];
+  const trimmed = text.trim();
+  if (!trimmed) return ['The draft was empty.'];
+
+  const firstLine = trimmed.split('\n')[0]?.trim() ?? '';
+  const hasGreeting = /^(dear|hello|hi|good (morning|afternoon|evening))\b/i.test(firstLine)
+    || /^[A-Z][a-z]+[,;:]?$/.test(firstLine);
+  if (!hasGreeting) problems.push('It does not open with a greeting such as "Dear Joshua,".');
+
+  const lastLines = trimmed.split('\n').slice(-4).join('\n');
+  const surname = senderName.split(/\s+/).slice(-1)[0] ?? senderName;
+  const hasSignOff = /(kind regards|best regards|regards|sincerely|yours faithfully|many thanks|best wishes)/i.test(lastLines);
+  const hasName = trimmed.toLowerCase().includes(senderName.toLowerCase()) || trimmed.includes(surname);
+  if (!hasSignOff) problems.push('It does not end with a sign-off such as "Kind regards,".');
+  if (!hasName) problems.push(`It does not carry the sender's name (${senderName}) in the signature.`);
+
+  if (/\[(your\s*)?name\]|\{\{|xx+/i.test(trimmed)) problems.push('It still contains a placeholder instead of a real value.');
+
+  const words = trimmed.split(/\s+/).filter(Boolean).length;
+  if (words < 20) problems.push('It is too short to be a reply to a client — it reads as a fragment rather than a letter.');
+  if (words > 420) problems.push('It is far longer than the message needs.');
+
+  return problems;
 }
 
 export type TriageVerdict = {

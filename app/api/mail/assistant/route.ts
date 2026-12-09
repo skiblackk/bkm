@@ -310,6 +310,7 @@ export async function POST(request: Request) {
         draft: { subject: draft.subject, text: draft.text, model: draft.model },
         readback: draft.readback,
         groundedIn: draft.groundedIn,
+        qualityNotes: draft.qualityNotes,
         saved: false,
         reason: 'No recipient could be determined, so the message was not saved as a draft. Copy the text or start from a message in the thread.',
         sendAllowed,
@@ -380,6 +381,7 @@ export async function POST(request: Request) {
       // difference between "a reply appeared" and "a reply that read the file".
       readback: draft.readback,
       groundedIn: draft.groundedIn,
+      qualityNotes: draft.qualityNotes,
       client: context.client,
       saved: true,
       draftId: saved.draftId,
