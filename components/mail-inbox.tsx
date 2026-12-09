@@ -577,7 +577,7 @@ export default function MailInbox({
                                unanswered if you do nothing. Coloured by priority
                                so an urgent client question is distinguishable
                                from a routine one at a glance. */
-                            <span className={`shrink-0 rounded px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wide ${
+                            <span className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
                               message.triage.priority === 'Urgent' ? 'bg-rose-100 text-rose-700'
                               : message.triage.priority === 'High' ? 'bg-amber-100 text-amber-800'
                               : 'bg-navy/10 text-navy'}`}>
@@ -593,7 +593,7 @@ export default function MailInbox({
                             const labels = message.labels ?? [];
                             const bin = labels.includes('SPAM') ? 'Spam' : labels.includes('TRASH') ? 'Trash' : null;
                             return bin ? (
-                              <span className="shrink-0 rounded bg-rose-50 px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wide text-rose-700">
+                              <span className="shrink-0 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-700">
                                 found in {bin}
                               </span>
                             ) : null;
@@ -753,7 +753,7 @@ export default function MailInbox({
                             <Paperclip size={11} className="shrink-0 text-slate-400" />
                             <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold text-slate-600">{file.filename}</span>
                             {readable && (
-                              <span className="shrink-0 rounded bg-navy/8 px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wide text-navy">
+                              <span className="shrink-0 rounded bg-navy/8 px-1 py-0.5 text-[10px] font-bold uppercase tracking-wide text-navy">
                                 the assistant can read this
                               </span>
                             )}
