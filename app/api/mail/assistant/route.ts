@@ -4,7 +4,7 @@ import { isPermissionError } from '@/lib/permissions';
 import { getConnection, readRefreshToken, recordMailActivity } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { getMessageBody, createDraft, MailProviderError } from '@/lib/mail/gmail';
-import { summariseMessage, readMessage, writeDraft, AssistantUnavailable } from '@/lib/mail/assistant';
+import { summariseMessage, readMessage, writeDraft, AssistantUnavailable, type FirmDocument } from '@/lib/mail/assistant';
 import { mailContextFor } from '@/lib/mail/context';
 import { attachmentPrompt, readAttachments } from '@/lib/mail/attachments';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
@@ -12,6 +12,43 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
+
+
+/**
+ * Which of our documents is this covering letter for?
+ *
+ * A quotation or invoice email must quote a document that exists. This picks one
+ * from the register by comparing the request against the service and number,
+ * and returns nothing when there is no honest match — because the alternative is
+ * a letter presenting a figure nobody in the firm has agreed.
+ */
+function pickDocument(input: {
+  documents: FirmDocument[];
+  kind: 'quotation' | 'invoice';
+  goal: string;
+  scopeNotes: string;
+}): FirmDocument | null {
+  const candidates = input.documents.filter((doc) => doc.kind === input.kind);
+  if (!candidates.length) return null;
+
+  const words = `${input.goal} ${input.scopeNotes}`
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length > 3);
+  if (!words.length) return candidates[0];
+
+  let best: { doc: FirmDocument; score: number } | null = null;
+  for (const doc of candidates) {
+    const haystack = `${doc.number} ${doc.service} ${doc.clientName}`.toLowerCase();
+    const score = words.reduce((total, word) => (haystack.includes(word) ? total + 1 : total), 0);
+    if (!best || score > best.score) best = { doc, score };
+  }
+  // With exactly one candidate on file, any phrasing is a fair match — the person
+  // is asking for the only quotation there is. With several, a zero score means
+  // the request did not name any of them, and guessing would be worse than asking.
+  if (candidates.length === 1) return candidates[0];
+  return best && best.score > 0 ? best.doc : null;
+}
 
 /**
  * POST /api/mail/assistant
@@ -264,35 +301,85 @@ export async function POST(request: Request) {
       canSeeFinance: hasPermission(session, 'view_finance'),
     });
 
-    /* STEP ONE — understand.
+    /* A covering letter is not a reply, and must not be written as one.
      *
-     * The reading is a separate model call so that the model has to commit to an
-     * interpretation before it writes a word. It is returned to the reader, and
-     * an incorrect reading is visible in three seconds instead of being buried
-     * under fluent prose that answers the wrong question.
+     * The first attempt at this passed the inbound thread to the same reader a
+     * reply uses, and the writer then produced "We will pay the outstanding USD
+     * 774.44" — the firm writing as though it were the client paying its own
+     * invoice. The persona inverted because the reading was about the wrong side
+     * of the conversation.
+     *
+     * For a quotation or an invoice the thing to read is our own register: the
+     * document to present, and who it goes to. If the register has nothing that
+     * matches the request, the honest answer is to say so rather than let the
+     * model compose a covering letter for a document that does not exist.
      */
-    const reading = await readMessage({
-      subject: thread[0]?.subject ?? null,
-      fromName: null,
-      fromAddress: thread[0]?.from ?? null,
-      receivedAt: thread[0]?.date ?? null,
-      body: thread.map((entry) => entry.body).join('\n\n'),
-      attachments: thread.some((entry) => entry.body.includes('ATTACHMENTS ON THIS MESSAGE'))
-        ? thread.map((entry) => entry.body).join('\n\n')
-        : null,
-      clientContext: context.facts,
-      goal,
-    });
+    let readback;
+    let documentsForWriter;
+
+    if (kind === 'reply') {
+      const reading = await readMessage({
+        subject: thread[0]?.subject ?? null,
+        fromName: null,
+        fromAddress: thread[0]?.from ?? null,
+        receivedAt: thread[0]?.date ?? null,
+        body: thread.map((entry) => entry.body).join('\n\n'),
+        attachments: thread.some((entry) => entry.body.includes('ATTACHMENTS ON THIS MESSAGE'))
+          ? thread.map((entry) => entry.body).join('\n\n')
+          : null,
+        clientContext: context.facts,
+        goal,
+      });
+      readback = reading.readback;
+      documentsForWriter = context.documents.slice(0, 2);
+    } else {
+      const match = pickDocument({ documents: context.documents, kind, goal, scopeNotes });
+      if (!match) {
+        return NextResponse.json(
+          {
+            error: kind === 'quotation'
+              ? 'There is no quotation on file that matches that. Create it in Quotations first, then draft the covering email — the letter must quote a real figure, not one the assistant invented.'
+              : 'There is no invoice on file that matches that. Raise it from an accepted quotation first, then draft the covering email.',
+            needsDocument: kind,
+            available: context.documents.filter((doc) => doc.kind === kind).map((doc) => `${doc.number} · ${doc.service}`),
+          },
+          { status: 409 },
+        );
+      }
+      readback = {
+        theyWant: `Send ${match.kind} ${match.number} to ${match.clientName} with a covering email that presents it.`,
+        establishedFacts: [
+          `${match.kind === 'quotation' ? 'Quotation' : 'Invoice'} ${match.number} for ${match.service}`,
+          `Total ${match.currency} ${match.total}`,
+          match.issued ? `Issued ${match.issued}` : '',
+          match.validUntil ? `${match.kind === 'quotation' ? 'Valid until' : 'Due'} ${match.validUntil}` : '',
+          ...(match.lines ?? []).map((line) => `${line.description} — ${line.quantity} × ${match!.currency} ${line.unitPrice}`),
+        ].filter(Boolean),
+        mustAddress: [
+          `Say clearly that this is ${match.kind} ${match.number}`,
+          `State the total: ${match.currency} ${match.total}`,
+          match.validUntil ? `Give the ${match.kind === 'quotation' ? 'validity' : 'due'} date: ${match.validUntil}` : '',
+          'Say what happens next',
+        ].filter(Boolean),
+        tone: 'warm, confident and concise — this is the firm presenting its own work, not asking for anything',
+        dontGuess: ['Do not compute, round or restate any figure that is not in the document block.'],
+        isRoutine: false,
+        discrepancies: [],
+      };
+      documentsForWriter = [match];
+    }
 
     /* STEP TWO — write, to a stated standard, from the reading and the records. */
     const draft = await writeDraft({
-      readback: reading.readback,
-      thread,
+      readback,
+      // A covering letter goes out as a fresh message. Passing the inbound thread
+      // is what made the writer adopt the other side's voice.
+      thread: kind === 'reply' ? thread : [],
       goal,
       kind,
       senderName: sessionName,
       senderRole: sessionRole,
-      firmDocuments: kind === 'reply' ? context.documents.slice(0, 2) : context.documents.slice(0, 4),
+      firmDocuments: documentsForWriter,
       clientContext: context.facts,
       scopeNotes,
     });

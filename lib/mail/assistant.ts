@@ -622,6 +622,11 @@ export function assessDraft(text: string, senderName: string): string[] {
 
   const words = trimmed.split(/\s+/).filter(Boolean).length;
   if (words < 20) problems.push('It is too short to be a reply to a client — it reads as a fragment rather than a letter.');
+
+  /* A reply whose greeting sits on the same line as its first sentence, or that
+   * has no greeting line at all, is the failure this check exists for. It fired
+   * correctly during testing — the body had eight sentences and still arrived
+   * without either — which is why the repair pass is not optional. */
   if (words > 420) problems.push('It is far longer than the message needs.');
 
   return problems;
