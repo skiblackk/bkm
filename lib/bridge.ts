@@ -30,7 +30,16 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
  *    complete" is worse than no backup, because someone will one day rely on it.
  */
 
-export type BridgeScope = 'diagnostics:write' | 'backup:read';
+export type BridgeScope = 'diagnostics:write' | 'backup:read' | 'backup:download';
+
+/**
+ * `backup:read` lets a partner SEE the ranked summary and bundle list.
+ * `backup:download` is separate because it hands over the whole database as a
+ * file: a key issued by an older build should not silently gain the ability to
+ * pull the system's records off-site the day this route was added. Keys minted
+ * from now on carry it; older keys keep exactly the reach they were issued with.
+ */
+export const BRIDGE_KEY_SCOPES: BridgeScope[] = ['diagnostics:write', 'backup:read', 'backup:download'];
 
 export type BridgeKeyRecord = {
   id: string;
@@ -65,7 +74,7 @@ export async function createBridgeKey(label: string, createdBy: string | null): 
       label: label.trim().slice(0, 120) || 'Partner system',
       key_hash: hashBridgeKey(key),
       key_prefix: key.slice(0, 12),
-      scopes: ['diagnostics:write', 'backup:read'],
+      scopes: BRIDGE_KEY_SCOPES,
       created_by: createdBy,
     })
     .select('id, label, key_prefix, scopes, created_at, last_used_at, revoked_at')
