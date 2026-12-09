@@ -52,6 +52,15 @@ export type ReadbackOfMessage = {
   dontGuess: string[];
   /** True when the message is routine enough that a short reply is the right answer. */
   isRoutine: boolean;
+  /**
+   * Things that do not agree with each other: a date in the covering line
+   * against a date on the invoice, an amount against a schedule.
+   *
+   * This is the single most valuable thing a reply can notice, and the thing a
+   * client remembers. It is a separate field so the interface can raise it even
+   * when the person's instruction was narrow and did not ask about it.
+   */
+  discrepancies: string[];
 };
 
 /** A fact the firm already holds about this client, offered to the writer. */
@@ -294,7 +303,10 @@ export async function readMessage(input: {
       'mustAddress (array of strings, each a point a complete reply has to cover — 1 to 5 items, no padding),',
       'tone (string, e.g. "warm and brief, client is a long-standing audit client"),',
       'dontGuess (array of strings, things genuinely unknown that the reply must not invent; may be empty),',
-      'isRoutine (boolean, true when a short acknowledgement is genuinely the right answer).',
+      'isRoutine (boolean, true when a short acknowledgement is genuinely the right answer),',
+      'discrepancies (array of strings — places where the message and its attachments, or two parts of the same',
+      'document, do not agree: a date against a date, an amount against a total, a name against a signature.',
+      ' Quote both values and say where each came from. Empty array when everything agrees. Do not pad this.)',
     ].join(' '),
     user: [
       `From: ${input.fromName ?? input.fromAddress ?? 'unknown'} <${input.fromAddress ?? ''}>`,
@@ -319,6 +331,7 @@ export async function readMessage(input: {
     tone: String(data.tone ?? '').trim() || 'professional and courteous',
     dontGuess: Array.isArray(data.dontGuess) ? data.dontGuess.map(String).slice(0, 6) : [],
     isRoutine: data.isRoutine === true,
+    discrepancies: Array.isArray(data.discrepancies) ? data.discrepancies.map(String).slice(0, 5) : [],
   };
   return { readback, model };
 }
@@ -419,6 +432,9 @@ export async function writeDraft(input: {
       input.readback.mustAddress.length ? `A complete reply must cover:\n${input.readback.mustAddress.map((line) => `- ${line}`).join('\n')}` : '',
       input.readback.establishedFacts.length ? `Facts established from the message and attachments:\n${input.readback.establishedFacts.map((line) => `- ${line}`).join('\n')}` : '',
       input.readback.dontGuess.length ? `DO NOT INVENT (not stated anywhere):\n${input.readback.dontGuess.map((line) => `- ${line}`).join('\n')}` : '',
+      input.readback.discrepancies.length
+        ? `\nSOMETHING DOES NOT ADD UP — raise it in the reply, courteously and specifically, and ask which value applies. Do not silently pick one:\n${input.readback.discrepancies.map((line) => `- ${line}`).join('\n')}`
+        : '',
       `TONE: ${input.readback.tone}`,
       '',
       `THIS DRAFT IS: ${shape[input.kind]}`,

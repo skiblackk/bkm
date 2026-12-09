@@ -149,7 +149,7 @@ export default function MailInbox({
   const [draftBusy, setDraftBusy] = useState(false);
   type Readback = {
     theyWant: string; establishedFacts: string[]; mustAddress: string[];
-    tone: string; dontGuess: string[]; isRoutine: boolean;
+    tone: string; dontGuess: string[]; isRoutine: boolean; discrepancies: string[];
   };
   const [drafted, setDrafted] = useState<{
     subject: string; text: string; recipient: string; model: string; canSend: boolean;
@@ -993,6 +993,18 @@ export default function MailInbox({
                                 <div className="mt-1.5">
                                   <p className="text-[9px] font-bold uppercase tracking-[0.08em] text-slate-400">Facts it took from the message</p>
                                   <p className="mt-0.5 text-[10px] leading-4 text-slate-600">{drafted.readback.establishedFacts.join(' · ')}</p>
+                                </div>
+                              )}
+
+                              {(drafted.readback.discrepancies?.length ?? 0) > 0 && (
+                                <div className="mt-1.5 rounded border border-rose-300 bg-rose-50 px-1.5 py-1">
+                                  <p className="text-[9px] font-bold uppercase tracking-[0.08em] text-rose-700">It noticed something that does not add up</p>
+                                  <ul className="mt-0.5 space-y-0.5">
+                                    {(drafted.readback.discrepancies ?? []).map((line, index) => (
+                                      <li key={index} className="text-[10px] leading-4 text-rose-900">· {line}</li>
+                                    ))}
+                                  </ul>
+                                  <p className="mt-0.5 text-[9px] leading-3.5 text-rose-700">Check the draft raises it before you send.</p>
                                 </div>
                               )}
 
