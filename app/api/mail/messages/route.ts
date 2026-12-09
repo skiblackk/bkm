@@ -4,6 +4,7 @@ import { isPermissionError } from '@/lib/permissions';
 import { getConnection, recordMailActivity } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { listMessages, MailProviderError, type MailFolder } from '@/lib/mail/gmail';
+import { touchConnectionSynced } from '@/lib/mail/connections';
 import { findStored, folderCounts, listNeedsReply, listStored, readSyncState, saveMessages, writeSyncState, type StoredMessage } from '@/lib/mail/store';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 
@@ -144,6 +145,14 @@ export async function GET(request: Request) {
           maxResults: 25,
         });
         await saveMessages(connection.id, listing.messages);
+        /* Say when this mailbox was last actually read.
+         *
+         * `last_synced_at` exists for exactly this and nothing ever wrote it, so
+         * the connection list could not answer "when did we last look" — it said
+         * "never" for a mailbox being read every day. The screen now has a fact
+         * to show instead of a promise to make.
+         */
+        await touchConnectionSynced(connection.id).catch(() => undefined);
         await writeSyncState({
           connectionId: connection.id,
           cursor: listing.nextPageToken,
@@ -237,12 +246,42 @@ export async function GET(request: Request) {
     ]);
 
     const sync = await readSyncState(connection.id);
+    const admin = createSupabaseAdminClient();
+
+    /* Has the assistant actually seen this mailbox lately?
+     *
+     * On 9 December a work email arrived at 22:32 and nothing read it. The
+     * listener was fine; the triage job's schedule stopped at 19:55 and there
+     * was no way for the screen to know. The person found out by looking at
+     * Gmail and wondering why BKM was quiet, which is the worst possible way to
+     * learn that monitoring has stopped.
+     *
+     * Two facts make that visible: when the newest message was triaged, and how
+     * many stored messages have no verdict at all. Both are cheap to compute and
+     * neither can lie about a job that is not running.
+     */
+    let triageHealth: { lastTriagedAt: string | null; awaitingTriage: number; stale: boolean } = {
+      lastTriagedAt: null, awaitingTriage: 0, stale: false,
+    };
+    if (admin) {
+      const newer = new Date(Date.now() - 86_400_000).toISOString();
+      const [{ data: newestTriage }, { count: awaiting }] = await Promise.all([
+        admin.from('mail_triage').select('created_at').eq('connection_id', connection.id)
+          .order('created_at', { ascending: false }).limit(1).maybeSingle(),
+        admin.from('mail_messages').select('id', { count: 'exact', head: true })
+          .eq('connection_id', connection.id).eq('is_unread', true).gte('internal_date', newer),
+      ]);
+      const lastTriagedAt = (newestTriage?.created_at as string | null) ?? null;
+      // Stale means: unread mail has arrived and nothing has been classified
+      // since. That is the exact condition that hid on the 9th.
+      const stale = Boolean(awaiting && awaiting > 0 && (!lastTriagedAt || new Date(lastTriagedAt).getTime() < Date.now() - 30 * 60_000));
+      triageHealth = { lastTriagedAt, awaitingTriage: awaiting ?? 0, stale };
+    }
 
     // The assistant's verdicts for these messages, if the sweep has reached them.
     // Attached here rather than fetched separately so the list can show "reply
     // needed" without a second round trip — a badge that arrives two seconds
     // after the list is a badge nobody waits for.
-    const admin = createSupabaseAdminClient();
     const verdicts = new Map<string, { needsReply: boolean; category: string; priority: string; summary: string | null }>();
     if (admin && messages.length) {
       const { data } = await admin
@@ -273,6 +312,7 @@ export async function GET(request: Request) {
         backfillComplete: sync.backfillComplete,
       },
       syncError,
+      triageHealth,
       source: 'provider',
     });
   } catch (error) {

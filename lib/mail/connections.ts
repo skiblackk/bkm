@@ -394,3 +394,22 @@ export async function recordMailActivity(input: {
     user_agent: headers?.get('user-agent')?.slice(0, 400) ?? null,
   });
 }
+
+/**
+ * Record that a mailbox was just read successfully.
+ *
+ * Best effort and deliberately not awaited by the caller's outcome: a sync that
+ * worked should not fail because a bookkeeping column could not be updated. The
+ * column existed from the first migration and was written by nothing, so the
+ * connection row could not distinguish "read a minute ago" from "never read" —
+ * which is exactly the question a person asks when mail seems to have stopped.
+ */
+export async function touchConnectionSynced(connectionId: string): Promise<void> {
+  const client = db();
+  if (!client) return;
+  const { error } = await client
+    .from('mail_connections')
+    .update({ last_synced_at: new Date().toISOString(), last_error: null })
+    .eq('id', connectionId);
+  if (error) throw new Error(`Could not record the sync time: ${error.message}`);
+}

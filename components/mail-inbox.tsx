@@ -127,6 +127,12 @@ export default function MailInbox({
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
   const [syncError, setSyncError] = useState('');
+  const [catchingUp, setCatchingUp] = useState(false);
+  const [catchUpMessage, setCatchUpMessage] = useState('');
+  /* Whether the assistant is actually reading this mailbox, as opposed to
+     whether the mailbox is connected. Two different questions, and only the
+     first one decides whether you are told about a client's email. */
+  const [triageHealth, setTriageHealth] = useState<{ lastTriagedAt: string | null; awaitingTriage: number; stale: boolean } | null>(null);
   const [lastSynced, setLastSynced] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -233,6 +239,7 @@ export default function MailInbox({
         setTotal(payload.total ?? 0);
         setLastSynced(payload.sync?.lastFullSyncAt ?? payload.sync?.lastIncrementalSyncAt ?? null);
         setSyncError(payload.syncError ?? '');
+        setTriageHealth(payload.triageHealth ?? null);
         hasLoadedOnce.current = true;
       } catch {
         setError('The workspace could not be reached.');
@@ -376,6 +383,34 @@ export default function MailInbox({
     })();
     return () => { cancelled = true; };
   }, [draftKind]);
+
+  /**
+   * Read this mailbox immediately.
+   *
+   * The scheduled sweep is what notices mail. When it is behind — a bad deploy, a
+   * paused job, a closed schedule window — there was previously nothing a person
+   * could do from the screen, and silence looked exactly like an empty inbox.
+   */
+  const catchUpNow = async () => {
+    if (!connectionId) return;
+    setCatchingUp(true);
+    setSyncError('');
+    setCatchUpMessage('');
+    try {
+      const response = await fetch('/api/mail/triage/catch-up', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connectionId }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) setSyncError(payload.error ?? 'The mailbox could not be read.');
+      else setCatchUpMessage(payload.message ?? 'Mailbox read.');
+      await refreshCurrent();
+    } catch {
+      setSyncError('The mailbox could not be read.');
+    }
+    setCatchingUp(false);
+  };
 
   const draftReplyToOpen = async () => {
     if (!selectedId || !draftGoal.trim()) return;
@@ -556,6 +591,39 @@ export default function MailInbox({
         {lastSynced && (
           <p className="px-1 text-[10px] leading-4 text-slate-400">
             Last checked {new Date(lastSynced).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+          </p>
+        )}
+
+        {/* The failure that hid on 9 December: mail arrives, nothing reads it,
+            and the screen says nothing because it was never asked. Say it. */}
+        {triageHealth?.stale && (
+          <div className="rounded-md border border-rose-300 bg-rose-50 px-2 py-1.5">
+            <p className="text-[10px] font-bold text-rose-800">
+              {triageHealth.awaitingTriage} unread message{triageHealth.awaitingTriage === 1 ? '' : 's'} — the assistant has not read this mailbox recently
+            </p>
+            <p className="mt-0.5 text-[9px] leading-3.5 text-rose-700">
+              You will not be notified about new mail until it does.
+            </p>
+            <button
+              type="button"
+              disabled={catchingUp}
+              onClick={() => void catchUpNow()}
+              className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded border border-rose-400 bg-white px-2 py-1 text-[10px] font-bold text-rose-800 transition hover:bg-rose-100 disabled:opacity-60"
+            >
+              {catchingUp ? <Loader2 size={10} className="animate-spin" /> : <RefreshCw size={10} />}
+              {catchingUp ? 'Reading the mailbox…' : 'Catch up now'}
+            </button>
+          </div>
+        )}
+        {triageHealth && !triageHealth.stale && triageHealth.lastTriagedAt && (
+          <p className="px-1 text-[10px] leading-4 text-slate-400">
+            Assistant last read this mailbox {new Date(triageHealth.lastTriagedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+          </p>
+        )}
+
+        {catchUpMessage && (
+          <p className="rounded-md border border-teal-200 bg-teal-50 px-2 py-1.5 text-[10px] font-semibold leading-4 text-teal-800">
+            {catchUpMessage}
           </p>
         )}
 

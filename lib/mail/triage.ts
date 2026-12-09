@@ -42,8 +42,21 @@ export type SweepResult = {
   errors: string[];
 };
 
-/** Newest first, and small: the sweep runs often, so each pass is a delta. */
-const PER_MAILBOX_LIMIT = 15;
+/**
+ * How much of each mailbox the sweep looks at in one pass.
+ *
+ * This was 15, on the reasoning that a sweep running every five minutes only
+ * ever needs the delta. The reasoning held while the job actually ran every five
+ * minutes. It stopped holding the moment the schedule had a window: mail that
+ * arrived after the job's last run of the day was still outside the newest 15
+ * by the time it ran again, and a message that was never in the window could
+ * never be triaged at all. Fifty-six messages in one mailbox were in that state.
+ *
+ * Eighty is chosen so a day of quiet mail still fits inside one pass after an
+ * outage, while the per-run model budget below keeps the cost bounded: bulk mail
+ * is settled without the model, and anything over budget is picked up next run.
+ */
+const PER_MAILBOX_LIMIT = 80;
 
 /**
  * A cap on model requests per run.
@@ -147,7 +160,7 @@ export function outOfOfficeText(input: {
  * Called by the scheduler route, which is itself protected. Never called from a
  * signed-in session, because it acts across all mailboxes.
  */
-export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepResult> {
+export async function runTriageSweep(input: { now?: Date; connectionId?: string; force?: boolean } = {}): Promise<SweepResult> {
   const result: SweepResult = {
     connections: 0, triaged: 0, skippedBulk: 0, notified: 0, drafts: 0, outOfOffice: 0,
     budgetExhausted: false, skippedUnchanged: 0, rescued: 0, errors: [],
@@ -162,10 +175,14 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
   const now = input.now ?? new Date();
   const todayKey = now.toISOString().slice(0, 10);
 
-  const { data: connections } = await admin
+  const connectionQuery = admin
     .from('mail_connections')
     .select('id, profile_id, provider, email_address, status')
     .eq('status', 'connected');
+  // A person pressing "catch up now" wants their own mailbox read, not the whole
+  // firm's — and wants it read even if the cheap unchanged-mailbox check would
+  // have said there is nothing to do.
+  const { data: connections } = await (input.connectionId ? connectionQuery.eq('id', input.connectionId) : connectionQuery);
 
   let modelCalls = 0;
 
@@ -199,7 +216,7 @@ export async function runTriageSweep(input: { now?: Date } = {}): Promise<SweepR
       // folder sync the inbox screen depends on, and sharing it would mean each
       // consumer overwriting the other's idea of where it got to.
       const lastVersion = (stateRow?.triage_version as string | null) ?? null;
-      if (version && lastVersion && version === lastVersion) {
+      if (!input.force && version && lastVersion && version === lastVersion) {
         result.skippedUnchanged += 1;
         continue;
       }
