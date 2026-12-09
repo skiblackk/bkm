@@ -111,7 +111,7 @@ export default function WhatsAppBroadcast() {
         <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-700">Manual send · your number</span>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.15fr_0.85fr]">
         <div className="space-y-3">
           <div>
             <label className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500" htmlFor="wa-message">Message</label>

@@ -455,7 +455,7 @@ export default function MailInbox({
   const activeFolderLabel = FOLDERS.find((item) => item.id === folder)?.label ?? 'Inbox';
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[178px_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[178px_minmax(0,1fr)]">
       {/* Folders */}
       <aside className="space-y-3">
         <div className="rounded-xl border border-line bg-white p-2 shadow-panel">
@@ -526,7 +526,7 @@ export default function MailInbox({
           </div>
         )}
 
-        <div className="grid min-h-[440px] md:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 min-h-[440px] md:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
           {/* Message list */}
           <div className={`border-line md:border-r ${selectedId ? 'hidden md:block' : ''}`}>
             {loading ? (

@@ -99,7 +99,7 @@ export default async function PublicQuotationPage({ params }: { params: Promise<
           </div>
         </section>
 
-        <div className="mt-6 grid gap-4 md:grid-cols-2">
+        <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
           {quotation.paymentTerms ? (
             <section className="rounded-xl border border-line bg-white p-5">
               <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-gold">Payment terms</div>

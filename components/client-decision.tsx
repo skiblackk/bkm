@@ -71,7 +71,7 @@ export default function ClientDecision({ token, status, clientName, number }: Pr
     <section className="mt-6 rounded-xl border border-line bg-white p-5">
       <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-gold">Your decision</div>
       <p className="mt-1.5 text-xs leading-5 text-slate-500">Confirm the quotation here, or reply to the email if you would rather discuss the scope first.</p>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
         <input
           value={name}
           onChange={(event) => setName(event.target.value)}

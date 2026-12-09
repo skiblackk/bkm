@@ -168,7 +168,7 @@ export default function TaskBoard({
         </div>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
         {[
           { label: 'Open', value: counts.open, tone: 'text-navy' },
           { label: 'Mine', value: counts.mine, tone: 'text-navy' },
@@ -314,7 +314,7 @@ function CreateTaskDialog({
           <button onClick={onClose} className="text-slate-400 hover:text-navy"><X size={18} /></button>
         </div>
         {error && <div className="mb-4 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"><AlertCircle size={14} className="mt-0.5 shrink-0" />{error}</div>}
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2"><label className={label}>Title</label><input className={field} value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></div>
           <div className="sm:col-span-2"><label className={label}>Description</label><textarea className={`${field} min-h-[80px] resize-y`} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></div>
           <div><label className={label}>Assign to</label>
@@ -457,7 +457,7 @@ function TaskDrawer({
         {error && <div className="mb-4 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"><AlertCircle size={14} className="mt-0.5 shrink-0" />{error}</div>}
 
         {canEdit && (
-          <div className="mb-5 grid gap-3 rounded-xl border border-line bg-canvas p-4 sm:grid-cols-2">
+          <div className="mb-5 grid grid-cols-1 gap-3 rounded-xl border border-line bg-canvas p-4 sm:grid-cols-2">
             <div>
               <label className={label}>Status</label>
               <select className={field} value={status} onChange={(event) => setStatus(event.target.value)}>

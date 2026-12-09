@@ -162,7 +162,7 @@ export default function AccessPermissionsWorkspace() {
       </div>
 
       {tab === 'employees' && (
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <div className="rounded-2xl border border-line bg-white p-5 shadow-panel">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500"><UsersRound size={13} /> Employees</div>
@@ -249,7 +249,7 @@ export default function AccessPermissionsWorkspace() {
       )}
 
       {tab === 'roles' && (
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <div className="rounded-2xl border border-line bg-white p-5 shadow-panel">
             <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500">Role templates</div>
             <div className="mt-3 space-y-1">

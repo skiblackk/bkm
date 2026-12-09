@@ -27,7 +27,21 @@ function urlBase64ToUint8Array(base64String: string) {
 }
 
 type DeviceRow = { id: string; userAgent: string | null; createdAt: string; lastUsedAt: string | null; failing: boolean };
-type Status = 'checking' | 'unsupported' | 'server-off' | 'denied' | 'off' | 'on' | 'busy';
+type Status = 'checking' | 'unsupported' | 'server-off' | 'denied' | 'off' | 'on' | 'busy' | 'ios-install';
+
+/**
+ * iPhone push has one precondition nothing in the page can satisfy for the
+ * person: Safari only allows web push from an app that has been added to the
+ * Home Screen. Comparing the display mode is the only honest way to know —
+ * requesting permission in a plain Safari tab returns "denied" and looks like
+ * the feature is broken when it is merely not installed yet.
+ */
+function needsHomeScreenInstall() {
+  if (typeof window === 'undefined') return false;
+  const iOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return iOS && !standalone;
+}
 
 function deviceLabel(agent: string | null) {
   if (!agent) return 'This device';
@@ -55,6 +69,7 @@ export default function DesktopAlertsCard({ compact = false }: { compact?: boole
         setStatus('unsupported');
         return;
       }
+      if (needsHomeScreenInstall()) { setStatus('ios-install'); return; }
       if (Notification.permission === 'denied') { setStatus('denied'); return; }
       const registration = await navigator.serviceWorker.getRegistration('/');
       const subscription = await registration?.pushManager.getSubscription();
@@ -69,7 +84,7 @@ export default function DesktopAlertsCard({ compact = false }: { compact?: boole
   const enable = async () => {
     setStatus('busy'); setError(''); setMessage('');
     try {
-      if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('This browser cannot show desktop alerts. Chrome, Edge or Firefox can.');
+      if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('This browser cannot show alerts. Use Chrome, Edge, Firefox or Safari on iOS 16.4 or later.');
       const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
       await navigator.serviceWorker.ready;
       const permission = await Notification.requestPermission();
@@ -77,7 +92,7 @@ export default function DesktopAlertsCard({ compact = false }: { compact?: boole
 
       const keyResponse = await fetch('/api/push/subscribe', { cache: 'no-store' });
       const keyPayload = await keyResponse.json();
-      if (!keyPayload.configured || !keyPayload.publicKey) throw new Error('Desktop alerts are not configured on the server yet.');
+      if (!keyPayload.configured || !keyPayload.publicKey) throw new Error('Alerts are not configured on the server yet.');
 
       const existing = await registration.pushManager.getSubscription();
       const subscription = existing ?? await registration.pushManager.subscribe({
@@ -99,7 +114,7 @@ export default function DesktopAlertsCard({ compact = false }: { compact?: boole
       setStatus('on');
       await load();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Desktop alerts could not be turned on.');
+      setError(caught instanceof Error ? caught.message : 'Alerts could not be turned on.');
       setStatus('off');
     }
   };
@@ -117,7 +132,7 @@ export default function DesktopAlertsCard({ compact = false }: { compact?: boole
         });
         await subscription.unsubscribe();
       }
-      setMessage('Desktop alerts are off for this device. In-app notifications are unchanged.');
+      setMessage('Alerts are off for this device. The bell inside BKM still works.');
       setStatus('off');
       await load();
     } catch (caught) {
@@ -146,9 +161,9 @@ export default function DesktopAlertsCard({ compact = false }: { compact?: boole
         </span>
         <div className="min-w-0 flex-1">
           <div className="eyebrow">Reaching you</div>
-          <h3 className="mt-1 text-sm font-semibold text-navy">Desktop alerts</h3>
+          <h3 className="mt-1 text-sm font-semibold text-navy">Alerts on this device</h3>
           <p className="mt-1 text-xs leading-5 text-slate-500">
-            Leave decisions, attendance reminders and approvals arrive on this computer&apos;s screen — even when BKM is closed or in another tab.
+            Leave decisions, approvals and mail that needs a reply arrive on this phone or computer — even when BKM is closed or in another tab. Tap the alert and it opens the exact record.
           </p>
 
           {status === 'checking' && <div className="mt-3 flex items-center gap-2 text-[11px] text-slate-400"><Loader2 size={12} className="animate-spin" /> Checking this device…</div>}
@@ -168,13 +183,21 @@ export default function DesktopAlertsCard({ compact = false }: { compact?: boole
             </div>
           )}
 
-          {(status === 'off' || status === 'denied' || status === 'server-off' || status === 'unsupported') && (
+          {status === 'ios-install' && (
+            <div className="mt-3 space-y-2 rounded-lg border border-gold/40 bg-gold/10 px-3 py-3 text-[11px] leading-5 text-navy">
+              <p className="font-semibold">One step on iPhone, then alerts work like any other app.</p>
+              <p>Safari only allows alerts for apps on your Home Screen. Tap the Share button (the square with an arrow), choose <strong>Add to Home Screen</strong>, then open BKM from the new icon and turn alerts on there.</p>
+            </div>
+          )}
+
+          {(status === 'off' || status === 'denied' || status === 'server-off' || status === 'unsupported' || status === 'ios-install') && (
             <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-canvas px-2.5 py-2 text-[11px] leading-4 text-slate-500">
               <ShieldAlert size={12} className="mt-0.5 shrink-0 text-slate-400" />
               {status === 'denied' ? 'Notifications are blocked for BKM in this browser. Open the site settings (the padlock in the address bar) and allow notifications, then try again.'
-                : status === 'unsupported' ? 'This browser cannot show desktop alerts. Open BKM in Chrome, Edge or Firefox to turn them on.'
-                : status === 'server-off' ? 'Desktop alerts are not configured on the server yet. Your administrator has been told.'
-                : 'Not yet on this device. One click turns it on, and you will see a test alert straight away.'}
+                : status === 'unsupported' ? 'This browser cannot show alerts. Open BKM in Chrome, Edge, Firefox, or Safari on iOS 16.4 or later.'
+                : status === 'server-off' ? 'Alerts are not configured on the server yet. Your administrator has been told.'
+                : status === 'ios-install' ? 'Add BKM to your Home Screen first (above), then tap the button below from the installed app.'
+                : 'Not yet on this device. One tap turns it on, and you will see a test alert straight away.'}
             </p>
           )}
 
@@ -184,7 +207,7 @@ export default function DesktopAlertsCard({ compact = false }: { compact?: boole
           {(status === 'off' || status === 'on') && (
             <div className="mt-3 flex flex-wrap gap-2">
               {status === 'off'
-                ? <button type="button" onClick={() => void enable()} className="rounded-lg bg-navy px-3.5 py-2 text-[11px] font-bold text-white transition hover:bg-navy-deep">Turn on desktop alerts</button>
+                ? <button type="button" onClick={() => void enable()} className="rounded-lg bg-navy px-3.5 py-2 text-[11px] font-bold text-white transition hover:bg-navy-deep">Turn on alerts on this device</button>
                 : <button type="button" onClick={() => void disable()} className="rounded-lg border border-line px-3.5 py-2 text-[11px] font-bold text-slate-600 transition hover:border-gold">Turn off on this device</button>}
             </div>
           )}

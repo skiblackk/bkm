@@ -147,7 +147,7 @@ export default function StaffActivityBoard({ dense = false }: { dense?: boolean 
         {message && <div className="mb-3 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-800"><ShieldCheck size={13} className="mt-0.5 shrink-0" /><span>{message}</span></div>}
         {error && <div className="mb-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700"><X size={13} className="mt-0.5 shrink-0" /><span>{error}</span></div>}
 
-        <div className={`grid gap-2 ${dense ? '' : 'sm:grid-cols-2 xl:grid-cols-3'}`}>
+        <div className={`grid grid-cols-1 gap-2 ${dense ? '' : 'sm:grid-cols-2 xl:grid-cols-3'}`}>
           {sessions.slice(0, dense ? 6 : 30).map((row) => (
             <div key={row.id} className={`rounded-xl border p-3 ${row.signedOutAt ? 'border-line bg-canvas/40' : row.online ? 'border-emerald-200 bg-emerald-50/40' : 'border-amber-200 bg-amber-50/40'}`}>
               <div className="flex items-start justify-between gap-2">

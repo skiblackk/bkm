@@ -89,7 +89,7 @@ export default function EmployeeSelfService() {
   const pendingKey = useMemo(() => accessRequests.find((row) => row.status === 'Pending')?.reason ?? '', [accessRequests]);
 
   return (
-    <section className="grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
+    <section className="grid grid-cols-1 gap-5 lg:grid-cols-2 xl:grid-cols-3">
       {/* ---------------------------------------------------------------- */}
       <div className="flex flex-col rounded-2xl border border-line bg-white p-5 shadow-panel">
         <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500"><CalendarDays size={13} /> My leave</div>
@@ -233,7 +233,7 @@ export default function EmployeeSelfService() {
         <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500"><History size={13} /> My activity</div>
         <h3 className="mt-1 text-base font-semibold tracking-[-0.02em] text-navy">What you have done today</h3>
         <p className="mt-1 text-[11px] leading-5 text-slate-500">Every action you take in the workspace is written to the audit trail. This is the same record the administrator sees.</p>
-        <div className="mt-3 grid gap-1.5 sm:grid-cols-2">
+        <div className="mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
           {feed.slice(0, 12).map((row) => (
             <div key={row.id} className="flex gap-2 rounded-lg border border-line px-2.5 py-1.5 text-[11px]">
               <ClipboardList size={12} className="mt-0.5 shrink-0 text-slate-400" />

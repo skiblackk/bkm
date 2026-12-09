@@ -119,7 +119,7 @@ export default function ClientDocumentUpload({ clientId, clientName }: { clientI
         </div>
         <button onClick={() => setSelected(null)} aria-label="Close review" className="text-slate-400 hover:text-ink"><X size={15} /></button>
       </div>
-      <div className="mt-3 grid gap-2 sm:grid-cols-3">{selected.keyFields.map((field) => <div key={field.label} className="bg-slate-50 p-2.5"><div className="text-[10px] uppercase tracking-[0.1em] text-slate-400">{field.label}</div><div className="mt-1 text-sm font-semibold tabular">{field.value}</div></div>)}</div>
+      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">{selected.keyFields.map((field) => <div key={field.label} className="bg-slate-50 p-2.5"><div className="text-[10px] uppercase tracking-[0.1em] text-slate-400">{field.label}</div><div className="mt-1 text-sm font-semibold tabular">{field.value}</div></div>)}</div>
       {selected.transactions.length > 0 && <div className="mt-3 overflow-x-auto">
         <table className="w-full min-w-[420px] text-left text-xs">
           <thead className="border-b border-line text-[10px] uppercase tracking-[0.1em] text-slate-400"><tr><th className="py-2">Date</th><th className="py-2">Description</th><th className="py-2 text-right">Amount</th></tr></thead>

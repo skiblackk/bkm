@@ -10,7 +10,17 @@ export const metadata: Metadata = {
   manifest: '/manifest.webmanifest',
   icons: { icon: '/brand/bkm-icon-192.png', apple: '/brand/bkm-icon-192.png' },
 };
-export const viewport: Viewport = { themeColor: '#0f1c3f' };
+/* `viewportFit: 'cover'` is what makes env(safe-area-inset-*) report real
+ * numbers on an iPhone. Without it the bottom navigation sat under the home
+ * indicator and the top bar under the status bar. `maximumScale` stays unset so
+ * the page can still be pinch-zoomed: a phone user reading a small table needs
+ * that more than they need a fixed scale. */
+export const viewport: Viewport = {
+  themeColor: '#0f1c3f',
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+};
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (

@@ -1,14 +1,51 @@
 {
-  "name": "BKM Associates — Operations",
+  "name": "BKM Associates \u2014 Operations",
   "short_name": "BKM",
   "description": "BKM internal control room: clients, engagements, attendance and approvals.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "apple-mobile-web-app-capable": "yes",
   "background_color": "#f6f5f1",
   "theme_color": "#0f1c3f",
   "icons": [
-    { "src": "/brand/bkm-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/brand/bkm-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+    {
+      "src": "/brand/bkm-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/bkm-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ],
+  "orientation": "portrait-primary",
+  "dir": "ltr",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "shortcuts": [
+    {
+      "name": "Mail",
+      "short_name": "Mail",
+      "url": "/mail",
+      "description": "The BKM mailbox and assistant"
+    },
+    {
+      "name": "Tasks",
+      "short_name": "Tasks",
+      "url": "/tasks",
+      "description": "Open tasks"
+    },
+    {
+      "name": "Notifications",
+      "short_name": "Alerts",
+      "url": "/",
+      "description": "What needs a decision"
+    }
   ]
 }

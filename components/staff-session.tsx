@@ -300,7 +300,7 @@ export function CheckOutDialog({ open, session, busy, error, onCancel, onConfirm
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-navy/50 px-4 py-8 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
+    <div className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-navy/50 px-3 py-4 backdrop-blur-sm sm:items-center sm:px-4 sm:py-8" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
       <div className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-deep">
         <div className="flex items-start gap-3">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gold/15 text-navy"><MoonStar size={20} /></div>

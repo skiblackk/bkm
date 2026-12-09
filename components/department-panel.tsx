@@ -106,7 +106,7 @@ export default function DepartmentPanel() {
         )}
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {rows.map((row) => (
           <div key={row.id} className="panel relative p-5">
             <div className="flex items-start justify-between gap-2">

@@ -261,7 +261,7 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
             </div>
             <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-teal-700">Needs your confirmation</span>
           </div>
-          <dl className="mt-3 grid gap-x-4 gap-y-1 text-[11px] sm:grid-cols-2">
+          <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1 text-[11px] sm:grid-cols-2">
             {Object.entries(proposal.payload)
               .filter(([key_]) => !['clientId', 'patch', 'current', 'missing'].includes(key_))
               .map(([key_, value]) => value === '' || value === null || value === undefined ? null : (

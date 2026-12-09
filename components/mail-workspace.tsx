@@ -124,7 +124,7 @@ function Disconnected({ state, onConnect, connecting, guidance }: {
           </div>
         )}
 
-        <div className="mx-auto mt-7 grid max-w-3xl gap-3 sm:grid-cols-2">
+        <div className="mx-auto mt-7 grid grid-cols-1 max-w-3xl gap-3 sm:grid-cols-2">
           {state.providers.map((provider) => (
             <div key={provider.id} className="flex flex-col rounded-lg border border-line bg-canvas/40 p-4">
               <div className="flex items-center gap-2">

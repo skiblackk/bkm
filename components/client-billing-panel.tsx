@@ -248,7 +248,7 @@ export default function ClientBillingPanel({ client, onSnapshot }: Props) {
       </div>
 
       <div className="mt-4 border-t border-line pt-4">
-        <div className="grid gap-2 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
           <input data-testid="charge-service" className="field" placeholder={vendor ? 'Service BKM pays for (e.g. Legal retainer)' : 'Service BKM provides (e.g. Annual audit)'} value={chargeForm.serviceName} onChange={(event) => setChargeForm({ ...chargeForm, serviceName: event.target.value })} />
           <input data-testid="charge-amount" className="field" inputMode="decimal" placeholder="Amount (KES)" value={chargeForm.amount} onChange={(event) => setChargeForm({ ...chargeForm, amount: event.target.value })} />
           <select data-testid="charge-direction" className="field" value={chargeForm.direction} onChange={(event) => setChargeForm({ ...chargeForm, direction: event.target.value })}>
@@ -290,7 +290,7 @@ export default function ClientBillingPanel({ client, onSnapshot }: Props) {
         {!client.payments.length && <p className="text-xs text-slate-500">No payments recorded yet.</p>}
       </div>
 
-      <div className="mt-4 grid gap-2 border-t border-line pt-4 md:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-2 border-t border-line pt-4 md:grid-cols-2">
         <select data-testid="payment-charge" className="field" value={paymentForm.chargeId} onChange={(event) => setPaymentForm({ ...paymentForm, chargeId: event.target.value })}>
           <option value="">Against any service</option>
           {client.serviceCharges.map((charge) => <option key={charge.id} value={charge.id}>{charge.serviceName} — {money(charge.currency, charge.amount)}</option>)}

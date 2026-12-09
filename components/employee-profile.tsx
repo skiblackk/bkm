@@ -137,7 +137,7 @@ export default function EmployeeProfile({ userId, onBack }: { userId: string; on
           </div>
         </div>
 
-        <div className="mt-6 grid gap-4 border-t border-line pt-5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-6 grid grid-cols-1 gap-4 border-t border-line pt-5 sm:grid-cols-2 lg:grid-cols-4">
           {facts.map((fact) => {
             const Icon = fact.icon;
             return (
@@ -150,7 +150,7 @@ export default function EmployeeProfile({ userId, onBack }: { userId: string; on
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         {[
           { label: 'Tasks', value: summary.total, tone: 'text-navy' },
           { label: 'Open', value: summary.open, tone: 'text-navy' },

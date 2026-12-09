@@ -44,7 +44,7 @@ export function IdleLock({ session, onUnlock, onSignOut }: {
   }, [onUnlock, password]);
 
   return (
-    <div className="fixed inset-0 z-[95] flex items-center justify-center bg-navy/85 px-4 py-8 backdrop-blur-md" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+    <div className="fixed inset-0 z-[95] flex items-center justify-center overflow-y-auto bg-navy/85 px-3 py-4 backdrop-blur-md sm:px-4 sm:py-8" role="dialog" aria-modal="true" aria-labelledby="lock-title">
       <div className="w-full max-w-sm rounded-2xl border border-white/10 bg-white p-7 text-center shadow-deep">
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gold/15 text-navy"><LockKeyhole size={22} /></div>
         <div className="eyebrow mt-4">Session locked</div>

@@ -98,7 +98,7 @@ export default function AdminAiCopilot() {
 
       <div className="mt-4 space-y-3">
         {messages.length === 0 && (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {starters.map((starter) => (
               <button key={starter} type="button" onClick={() => void ask(starter)} className="rounded-xl border border-line bg-canvas/50 px-3 py-3 text-left text-xs font-semibold text-slate-600 transition hover:border-gold hover:bg-gold/10">{starter}</button>
             ))}

@@ -337,7 +337,7 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
 
       {mode === 'new' ? (
         <Section title={editingId ? 'Edit the draft' : 'New quotation'} eyebrow="Builder" action={<span className="text-[11px] text-slate-400">{editingId ? 'Changes are saved to the draft only — the issued document is untouched' : 'Saved as a draft — nothing is sent until you issue it'}</span>}>
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <label className="block">
               <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Client</span>
               <select value={clientId} onChange={(event) => setClientId(event.target.value)} className="field">
@@ -401,7 +401,7 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
             <Plus size={12} /> Add line
           </button>
 
-          <div className="mt-4 grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
+          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[1.2fr_0.8fr]">
             <div className="space-y-3">
               <label className="block">
                 <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Payment terms</span>
@@ -435,7 +435,7 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
         </Section>
       ) : null}
 
-      <div className="grid gap-5 xl:grid-cols-[0.85fr_1.15fr]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[0.85fr_1.15fr]">
         {/* ---------------------------------------------------------- register */}
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -598,7 +598,7 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
               {panel === 'decision' ? (
                 <div className="border-b border-line px-5 py-4">
                   <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-gold">Client decision</div>
-                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <input value={decidedBy} onChange={(event) => setDecidedBy(event.target.value)} placeholder="Decided by (client contact)" className="field" />
                     <input value={decisionNote} onChange={(event) => setDecisionNote(event.target.value)} placeholder="Note — e.g. PO number, reason" className="field" />
                   </div>
@@ -652,7 +652,7 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
             </div>
 
             {/* tracking */}
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <Section title="Status history" eyebrow="Tracking">
                 <ol className="space-y-2.5">
                   <li className="flex items-start gap-2">
