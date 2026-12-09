@@ -404,6 +404,28 @@ export async function POST(request: Request) {
     if (error instanceof MailProviderError) {
       return NextResponse.json({ error: error.message }, { status: error.status >= 400 && error.status < 600 ? error.status : 502 });
     }
+    /* Say what happened in terms of what the person can do next.
+     *
+     * A model that ran out of room, a provider having a bad minute and a rate
+     * limit are three different things and none of them is "the system is
+     * broken". The provider's own wording ("json_validate_failed") is for the
+     * logs; this is for the reader. */
+    const kind = (error as Error & { aiKind?: string }).aiKind;
+    if (kind === 'rate_limited') {
+      return NextResponse.json(
+        { error: 'The assistant is receiving too many requests right now. Wait a minute and try again — the message is untouched.' },
+        { status: 429 },
+      );
+    }
+    if (kind === 'truncated' || kind === 'provider_error' || kind === 'failed') {
+      return NextResponse.json(
+        {
+          error: 'The assistant could not finish writing that one. Try again — and if it keeps happening, ask for a shorter reply (fewer points in the instruction).',
+          detail: error instanceof Error ? error.message.slice(0, 200) : undefined,
+        },
+        { status: 502 },
+      );
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'The assistant could not complete that request.' },
       { status: 500 },

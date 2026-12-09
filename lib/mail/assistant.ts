@@ -122,6 +122,29 @@ async function askJson<T>(input: {
   user: string;
   maxTokens?: number;
 }): Promise<{ data: T; model: string }> {
+  /* One retry, and only for the failure that is worth retrying.
+   *
+   * Groq rejects a truncated JSON object with 400 `json_validate_failed`. The
+   * token budget is the thing that ran out, so the second attempt doubles it
+   * once before giving up. Retrying a 401 or a 429 the same way would just be
+   * noise on the logs and latency for the reader.
+   */
+  try {
+    return await askJsonOnce<T>(input);
+  } catch (error) {
+    const kind = (error as Error & { aiKind?: string }).aiKind;
+    if (kind === 'truncated') {
+      return askJsonOnce<T>({ ...input, maxTokens: (input.maxTokens ?? 1200) * 2 });
+    }
+    throw error;
+  }
+}
+
+async function askJsonOnce<T>(input: {
+  system: string;
+  user: string;
+  maxTokens?: number;
+}): Promise<{ data: T; model: string }> {
   const provider = getAiProvider();
   if (!provider) {
     throw new AssistantUnavailable(
@@ -148,7 +171,23 @@ async function askJson<T>(input: {
 
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
-    throw new Error(`The AI model (${model}) returned HTTP ${response.status}. ${detail.slice(0, 200)}`);
+    /* The provider's own words are useful here and nowhere else: this message is
+     * logged for an administrator, never shown to a member of staff, because
+     * "json_validate_failed" describes nothing a person did.
+     *
+     * Groq returns 400 `json_validate_failed` when the model began an object and
+     * could not finish it inside the token budget. That is a budget problem, not
+     * a prompt problem, and the caller handles it by retrying with more room
+     * rather than by apologising to the reader. */
+    const short = detail.slice(0, 300);
+    const kind = /json_validate_failed/i.test(detail)
+      ? 'truncated'
+      : response.status === 429 ? 'rate_limited'
+      : response.status >= 500 ? 'provider_error'
+      : 'failed';
+    const error = new Error(`The AI model (${model}) returned HTTP ${response.status}. ${short}`);
+    (error as Error & { aiKind?: string }).aiKind = kind;
+    throw error;
   }
 
   const payload = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
@@ -448,7 +487,9 @@ export async function writeDraft(input: {
       'THE THREAD SO FAR:',
       threadText || '(a new message with no prior thread)',
     ].filter(Boolean).join('\n'),
-    maxTokens: 2000,
+    // A covering letter with a scope block is longer than a reply; the budget
+    // has to allow for gpt-oss's hidden reasoning on top of the visible text.
+    maxTokens: 3200,
   });
 
   let text = tidyBody(String(data.body ?? ''));
