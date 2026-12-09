@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getDemoSession } from '@/lib/auth';
-import { authenticateBridgeKey, listBackups, signBackupDownload } from '@/lib/bridge';
+import { authenticateBridgeKey, listBackups, requireBridgeAccess, signBackupDownload } from '@/lib/bridge';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -25,10 +24,13 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
 
-  const session = await getDemoSession();
-  const isAdmin = Boolean(session && !session.account?.startsWith('client:') && session.isAdmin);
+  /* A browser session must hold `manage_system_bridge`; a partner key must hold
+   * `backup:download`. Listing every backup bundle — when each was taken and
+   * what each hash is — is not something every administrator needs to see. */
+  const access = await requireBridgeAccess();
+  const isGrantedPerson = access.ok;
 
-  if (!isAdmin) {
+  if (!isGrantedPerson) {
     const raw = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? request.headers.get('x-bkm-bridge-key');
     const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? null;
     const auth = await authenticateBridgeKey(raw, 'backup:download', ip);

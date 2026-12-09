@@ -50,6 +50,7 @@ export const PERMISSION_CATALOGUE: readonly PermissionEntry[] = [
   { key: 'manage_reconciliations', workspace: 'finance', action: 'manage', description: 'Prepare and manage reconciliations', sensitive: false, legacy: false },
   { key: 'approve_reconciliations', workspace: 'finance', action: 'approve', description: 'Approve reconciliations', sensitive: true, legacy: false },
   { key: 'view_payroll', workspace: 'finance', action: 'view', description: 'View payroll records', sensitive: true, legacy: false },
+  { key: 'manage_system_bridge', workspace: 'integrations', action: 'manage', description: 'Manage the partner bridge, its keys and database backups', sensitive: true, legacy: false },
   { key: 'view_staff_directory', workspace: 'people', action: 'view', description: 'View the staff directory', sensitive: false, legacy: false },
   { key: 'view_own_profile', workspace: 'people', action: 'view', description: 'View own profile', sensitive: false, legacy: false },
   { key: 'edit_own_profile', workspace: 'people', action: 'edit', description: 'Edit permitted personal fields of own profile', sensitive: false, legacy: false },
@@ -117,7 +118,7 @@ export const PERMISSION_KEYS: ReadonlySet<string> = new Set(PERMISSION_CATALOGUE
 export const WORKSPACES = ['dashboard', 'tasks', 'projects', 'documents', 'finance', 'people', 'communications', 'ai', 'administration', 'engagements', 'teams'] as const;
 export const RESOURCE_TYPES = ['engagement', 'project', 'document', 'report', 'journal_entry', 'team'] as const;
 export const ACCESS_LEVELS = ['view', 'contribute', 'edit', 'manage'] as const;
-export const ADMIN_BYPASS_EXCLUSIONS: readonly string[] = ['view_payroll', 'view_confidential_documents', 'read_own_mail', 'send_own_mail', 'use_mail_assistant'];
+export const ADMIN_BYPASS_EXCLUSIONS: readonly string[] = ['view_payroll', 'view_confidential_documents', 'read_own_mail', 'send_own_mail', 'use_mail_assistant', 'manage_system_bridge'];
 
 export const ROLE_TEMPLATES: Record<string, { description: string; systemRole: boolean; permissions: string[] }> = {
   'CEO / Managing Partner': { description: 'Full authorised access across company workspaces, executive reporting, financial oversight, user oversight and system governance.', systemRole: true, permissions: [
@@ -183,6 +184,7 @@ export const ROLE_TEMPLATES: Record<string, { description: string; systemRole: b
     'manage_roles',
     'manage_security_settings',
     'manage_staff_profiles',
+    'manage_system_bridge',
     'manage_tasks',
     'manage_team_channels',
     'manage_teams',

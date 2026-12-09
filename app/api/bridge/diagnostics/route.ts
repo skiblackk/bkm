@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server';
-import { authenticateBridgeKey, recordDiagnostics, type DiagnosticsReport } from '@/lib/bridge';
+import {
+  authenticateBridgeKey, clearDiagnostics, recordDiagnostics, requireBridgeAccess,
+  type DiagnosticsReport,
+} from '@/lib/bridge';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,5 +38,46 @@ export async function POST(request: Request) {
     return NextResponse.json({ accepted: true, ...stored }, { status: 201 });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'The report could not be stored.' }, { status: 500 });
+  }
+}
+
+/**
+ * DELETE /api/bridge/diagnostics
+ *
+ * Clear reports from the feed.
+ *
+ * This existed as a gap and it mattered: five reports written while the
+ * integration was being tested — a connectivity proof, a load-test burst, a
+ * heartbeat — sat in the panel for ever and were presented to the Managing
+ * Partner as current problems. A leave-nothing-behind record is right for an
+ * audit trail and wrong for an operational to-do list.
+ *
+ * The deletion is an administrator action, scoped to the bridge grant, and it
+ * writes an audit entry. Clearing the *list* must not mean losing the fact that
+ * it was cleared.
+ */
+export async function DELETE(request: Request) {
+  const access = await requireBridgeAccess();
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+
+  const url = new URL(request.url);
+  const before = url.searchParams.get('before') ?? undefined;
+  const ids = (url.searchParams.get('ids') ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+
+  try {
+    const result = await clearDiagnostics({
+      before,
+      ids: ids.length ? ids : undefined,
+      clearedBy: access.session.staffId,
+      clearedByName: access.session.name,
+    });
+    return NextResponse.json({
+      ...result,
+      message: result.cleared
+        ? `Cleared ${result.cleared} report${result.cleared === 1 ? '' : 's'} (${result.issues} issue${result.issues === 1 ? '' : 's'}).`
+        : 'There was nothing to clear.',
+    });
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : 'The reports could not be cleared.' }, { status: 500 });
   }
 }

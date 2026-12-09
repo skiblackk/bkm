@@ -66,6 +66,11 @@ CATALOGUE = [
     ("manage_reconciliations", "finance", "manage", "Prepare and manage reconciliations", False),
     ("approve_reconciliations", "finance", "approve", "Approve reconciliations", True),
     ("view_payroll", "finance", "view", "View payroll records", True),
+    # The system bridge: the AgentPlus connection, its keys, the error feed the
+    # partner pushes, and whole-database backups. Put behind a grant of its own
+    # rather than behind `is_admin`, because an administrator in this firm means
+    # "can run the workspace", not "may hold a key to the whole database off-site".
+    ("manage_system_bridge", "integrations", "manage", "Manage the partner bridge, its keys and database backups", True),
     # 3.5 People and attendance
     ("view_staff_directory", "people", "view", "View the staff directory", False),
     ("view_own_profile", "people", "view", "View own profile", False),
@@ -244,7 +249,8 @@ ROLE_TEMPLATES = {
 }
 
 ADMIN_BYPASS_EXCLUSIONS = ["view_payroll", "view_confidential_documents",
-                           "read_own_mail", "send_own_mail", "use_mail_assistant"]
+                           "read_own_mail", "send_own_mail", "use_mail_assistant",
+                           "manage_system_bridge"]
 RESOURCE_TYPE_ALLOWLIST = ["engagement", "project", "document", "report", "journal_entry", "team"]
 ACCESS_LEVELS = ["view", "contribute", "edit", "manage"]
 

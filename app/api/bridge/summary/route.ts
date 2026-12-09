@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
-import { authenticateBridgeKey, summariseDiagnostics, type IncomingIssue } from '@/lib/bridge';
+import { authenticateBridgeKey, requireBridgeAccess, summariseDiagnostics, type IncomingIssue } from '@/lib/bridge';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -25,12 +25,16 @@ export async function GET(request: Request) {
   const key = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? request.headers.get('x-bkm-bridge-key');
   const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? null;
 
+  /* Two callers, one rule each.
+   *
+   * The partner system presents a key. A person presents a session — and that
+   * session must hold `manage_system_bridge`, not merely `isAdmin`. This route
+   * used to accept any administrator, which meant the operational error feed of
+   * the whole company was readable by anyone who could run the workspace. */
   let authorised = Boolean(await authenticateBridgeKey(key, 'backup:read', ip));
-
   if (!authorised) {
-    const { getDemoSession } = await import('@/lib/auth');
-    const session = await getDemoSession();
-    authorised = Boolean(session && !session.account?.startsWith('client:') && session.isAdmin);
+    const access = await requireBridgeAccess();
+    authorised = access.ok;
   }
   if (!authorised) return NextResponse.json({ error: 'Not authorised.' }, { status: 401 });
 

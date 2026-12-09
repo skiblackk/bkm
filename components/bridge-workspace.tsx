@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle, ArrowDownToLine, CheckCircle2, Copy, KeyRound, Loader2, Plug,
-  RefreshCw, ShieldCheck, Sparkles, TriangleAlert,
+  RefreshCw, ShieldCheck, Sparkles, TriangleAlert, X,
 } from 'lucide-react';
 
 /**
@@ -30,7 +30,15 @@ type Backup = {
   storage_path: string | null; downloaded_at: string | null;
 };
 
-type Issue = { title: string; severity: string; area: string; occurrences: number; lastSeen: string; detail: string };
+type Issue = {
+  title: string; severity: string; area: string; occurrences: number; lastSeen: string; detail: string;
+  /** How long ago the partner last reported it, in days. */
+  ageDays?: number;
+  /** Re-reported inside the last 48 hours. */
+  stillLive?: boolean;
+  /** Older than a week — history until the partner says otherwise. */
+  stale?: boolean;
+};
 type Summary = { windowDays: number; reports: number; lastReportAt: string | null; counts: Record<string, number>; tackleFirst: Issue[]; issues: Issue[] };
 
 const AGENTPLUS_URL = 'https://agentplussystem.vercel.app';
@@ -138,6 +146,29 @@ export default function BridgeWorkspace() {
     } finally { setBusy(''); }
   };
 
+  /**
+   * Forget the reports.
+   *
+   * On 9 December this list showed six issues, three "critical", and all six
+   * were false — two named modules that do not exist here, two already fixed,
+   * the rest load-test and verification traffic. None of them could be removed,
+   * so every reader was shown them as current work. Clearing is recorded in the
+   * audit trail; the list is not the record.
+   */
+  const clearReports = async () => {
+    setBusy('clear');
+    setError('');
+    try {
+      const response = await fetch('/api/bridge/diagnostics', { method: 'DELETE' });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) setError(result.error ?? 'The reports could not be cleared.');
+      else { setNotice(result.message ?? 'Cleared.'); await load(); }
+    } catch {
+      setError('The reports could not be cleared.');
+    }
+    setBusy('');
+  };
+
   const copyKey = async () => {
     try { await navigator.clipboard.writeText(freshKey); setCopied(true); setTimeout(() => setCopied(false), 2500); } catch { /* clipboard blocked */ }
   };
@@ -232,9 +263,14 @@ export default function BridgeWorkspace() {
               : 'Nothing has been reported yet. AgentPlus pushes issues here once its key is in place.'}
           </p>
         </div>
-        <button type="button" onClick={() => void load()} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-600 hover:border-gold">
-          <RefreshCw size={11} /> Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => void load()} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-600 hover:border-gold">
+            <RefreshCw size={11} /> Refresh
+          </button>
+          {(summary?.reports ?? 0) > 0 && <button type="button" onClick={() => void clearReports()} disabled={busy === 'clear'} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-600 hover:border-rose-300 hover:text-rose-700 disabled:opacity-50">
+            {busy === 'clear' ? <Loader2 size={11} className="animate-spin" /> : <X size={11} />} Clear list
+          </button>}
+        </div>
       </div>
 
       {summary && summary.reports > 0 && <div className="mt-3 flex flex-wrap gap-2">
@@ -252,6 +288,13 @@ export default function BridgeWorkspace() {
               <span className="ml-auto text-[10px] text-slate-500">×{issue.occurrences} · {when(issue.lastSeen)}</span>
             </div>
             {issue.detail && <p className="mt-1 text-[10px] leading-4 text-slate-500">{issue.detail.slice(0, 220)}</p>}
+            {/* The partner's claim, not a verified fact. Saying so is the point. */}
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${issue.stale ? 'bg-slate-100 text-slate-500' : issue.stillLive ? 'bg-amber-100 text-amber-900' : 'bg-canvas text-slate-500'}`}>
+                {issue.stale ? 'not seen for over a week' : issue.stillLive ? 'reported in the last 48h' : `last seen ${issue.ageDays ?? '?'}d ago`}
+              </span>
+              <span className="rounded bg-canvas px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-slate-400">reported by the partner · unverified</span>
+            </div>
           </div>)}
       </div>
     </div>

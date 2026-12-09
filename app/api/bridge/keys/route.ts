@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getDemoSession } from '@/lib/auth';
-import { createBridgeKey, listBridgeKeys, revokeBridgeKey } from '@/lib/bridge';
+import { createBridgeKey, listBridgeKeys, requireBridgeAccess, revokeBridgeKey } from '@/lib/bridge';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -12,24 +11,29 @@ export const dynamic = 'force-dynamic';
  * body is read, before a key is generated. A client session reaching this route
  * gets a 403 and learns nothing about whether the bridge exists.
  */
-async function requireAdmin() {
-  const session = await getDemoSession();
-  // A client account is a client account whatever permissions its role carries:
-  // the bridge is never part of what a client is allowed to know about.
-  if (!session || session.account?.startsWith('client:') || !session.isAdmin) {
-    return { error: NextResponse.json({ error: 'Administrator sign-in is required.' }, { status: 403 }) } as const;
+/**
+ * One guard for the whole bridge, defined in `lib/bridge.ts`.
+ *
+ * This file used to carry its own check — `isAdmin`, nothing more. That was a
+ * second definition of the same rule and the two could drift; worse, `isAdmin`
+ * was the wrong rule. `manage_system_bridge` is the right one.
+ */
+async function guard() {
+  const access = await requireBridgeAccess();
+  if (!access.ok) {
+    return { error: NextResponse.json({ error: access.error }, { status: access.status }) } as const;
   }
-  return { session } as const;
+  return { session: access.session } as const;
 }
 
 export async function GET() {
-  const auth = await requireAdmin();
+  const auth = await guard();
   if ('error' in auth) return auth.error;
   return NextResponse.json({ keys: await listBridgeKeys() });
 }
 
 export async function POST(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await guard();
   if ('error' in auth) return auth.error;
 
   const body = await request.json().catch(() => ({})) as { label?: string };
@@ -56,7 +60,7 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await guard();
   if ('error' in auth) return auth.error;
   const id = new URL(request.url).searchParams.get('id') ?? '';
   if (!id) return NextResponse.json({ error: 'Which key?' }, { status: 400 });

@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getDemoSession } from '@/lib/auth';
-import { buildBackup, storeBackup } from '@/lib/bridge';
+import { buildBackup, requireBridgeAccess, storeBackup } from '@/lib/bridge';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -15,10 +14,11 @@ export const maxDuration = 60;
  * everyone assumes it is complete.
  */
 export async function POST(request: Request) {
-  const session = await getDemoSession();
-  if (!session || session.account?.startsWith('client:') || !session.isAdmin) {
-    return NextResponse.json({ error: 'Administrator sign-in is required.' }, { status: 403 });
-  }
+  /* Taking a copy of the entire database is the single most consequential thing
+   * this system can do. It is behind `manage_system_bridge`, not `isAdmin`. */
+  const access = await requireBridgeAccess();
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const session = access.session;
 
   const body = await request.json().catch(() => ({})) as { reason?: string };
   try {

@@ -12,9 +12,11 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
  * 1. A CLIENT NEVER SEES IT.
  *
  *    Not "clients do not have a button for it" — that is a UI fact and UI facts
- *    change. Every route behind this feature requires an administrator session,
+ *    change. Every route behind this feature calls `requireBridgeAccess()` below,
  *    and the tables are RLS-on with no policy at all, so the service role is the
- *    only thing that can read them. The bridge key is not a session: it belongs to
+ *    only thing that can read them. Nor is it every administrator: the bridge is
+ *    behind its own grant (`manage_system_bridge`), because holding a key to a
+ *    whole-database backup is not part of running the workspace. The bridge key is not a session: it belongs to
  *    the partner system, it is scoped to two verbs, and it can be revoked in one
  *    click without touching anybody's login.
  *
@@ -29,6 +31,40 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
  *    not capture. A backup that quietly omits storage objects and then says "backup
  *    complete" is worse than no backup, because someone will one day rely on it.
  */
+
+/**
+ * Who may see the bridge.
+ *
+ * Not "an administrator". An administrator in this firm can run the workspace —
+ * people, clients, finance, the audit trail. The bridge is a different kind of
+ * thing: it mints a key that can pull a full copy of the database off-site and
+ * it shows the operational error feed. That was previously open to any session
+ * with `isAdmin`, which in practice meant two accounts, one of them a QA test
+ * identity left over from testing.
+ *
+ * So it is a permission of its own, `manage_system_bridge`, deliberately in the
+ * bypass-exclusion set: an administrator does *not* hold it by default. It has
+ * to be granted to a named person, it is visible in the permission screen, and
+ * it can be taken away again without disabling anybody's account.
+ *
+ * Every bridge route calls this and nothing else. One guard, one place to audit.
+ */
+export async function requireBridgeAccess(): Promise<
+  | { ok: true; session: { name: string; staffId: string | null } }
+  | { ok: false; status: number; error: string }
+> {
+  const { getDemoSession, hasPermission } = await import('@/lib/auth');
+  const session = await getDemoSession();
+  // A client account is a client account whatever permissions its role carries:
+  // the bridge is never part of what a client is allowed to know about.
+  if (!session || session.account?.startsWith('client:')) {
+    return { ok: false, status: 403, error: 'Administrator sign-in is required.' };
+  }
+  if (!hasPermission(session, 'manage_system_bridge')) {
+    return { ok: false, status: 403, error: 'The system bridge is limited to the people it has been granted to. Ask the Managing Partner for access.' };
+  }
+  return { ok: true, session: { name: session.name, staffId: session.staffId } };
+}
 
 export type BridgeScope = 'diagnostics:write' | 'backup:read' | 'backup:download';
 
@@ -401,7 +437,78 @@ export function summariseDiagnostics(rows: Array<{ reported_at: string; source: 
     }
   }
 
-  return Array.from(seen.values())
+  const ordered = Array.from(seen.values())
     .sort((a, b) => (weight[a.severity] ?? 9) - (weight[b.severity] ?? 9) || b.occurrences - a.occurrences)
     .slice(0, 40);
+
+  /* A report is a claim, not a fact, and this list has to say so.
+   *
+   * On 9 December this panel showed six issues, three of them "critical". Every
+   * one was false or already fixed: two named modules that do not exist in this
+   * codebase (`/api/payments/dispatch`, a weekly report renderer), the invoice
+   * PDF crash had been guarded, the duplicate-client creation had been made
+   * impossible in the database function, and the rest were load-test traffic and
+   * a connectivity proof from a verification script.
+   *
+   * Nothing here can prove an issue is still real — only the code can. What it
+   * can do is stop calling an unverified claim "critical": each entry now says
+   * how long ago it was seen and how often it has been re-reported since, so a
+   * single loud report from a stranger reads differently from something that
+   * keeps happening this week.
+   */
+  const now = Date.now();
+  return ordered.map((issue) => {
+    const ageDays = (now - new Date(issue.lastSeen).getTime()) / 86_400_000;
+    return {
+      ...issue,
+      ageDays: Math.max(0, Math.round(ageDays * 10) / 10),
+      // Re-reported inside the last two days means it is worth looking at today.
+      // Older than a week means it is history until the partner says otherwise.
+      stillLive: ageDays <= 2,
+      stale: ageDays > 7,
+      unverified: true,
+    };
+  });
+}
+
+/**
+ * Forget reports.
+ *
+ * The diagnostic feed had no way to shed anything: five reports from testing sat
+ * in it for ever, and every one of them was shown to the Managing Partner as a
+ * current problem. Clearing is deliberate and recorded — the row is deleted, but
+ * an audit entry says who cleared it and how many issues went.
+ */
+export async function clearDiagnostics(input: { before?: string; ids?: string[]; clearedBy: string | null; clearedByName: string }) {
+  const admin = createSupabaseAdminClient();
+  if (!admin) throw new Error('The database is not configured.');
+
+  let query = admin.from('bridge_diagnostics').select('id, issues');
+  if (input.ids?.length) query = query.in('id', input.ids);
+  else if (input.before) query = query.lte('reported_at', input.before);
+
+  const { data, error } = await query;
+  if (error) throw new Error(`The reports could not be read: ${error.message}`);
+  const rows = (data ?? []) as Array<{ id: string; issues: unknown[] }>;
+  if (!rows.length) return { cleared: 0, issues: 0 };
+
+  const issueCount = rows.reduce((total, row) => total + (Array.isArray(row.issues) ? row.issues.length : 0), 0);
+  const { error: deleteError } = await admin
+    .from('bridge_diagnostics')
+    .delete()
+    .in('id', rows.map((row) => row.id));
+  if (deleteError) throw new Error(`The reports could not be cleared: ${deleteError.message}`);
+
+  await admin.from('audit_events').insert({
+    actor_id: input.clearedBy,
+    actor_name: input.clearedByName,
+    actor_role: 'CEO / Managing Partner',
+    action: 'clear_bridge_diagnostics',
+    target_type: 'System bridge',
+    target_id: null,
+    detail: `Cleared ${rows.length} diagnostic report(s) and ${issueCount} issue(s) from the partner feed`,
+    severity: 'change',
+  }).then(() => undefined, () => undefined);
+
+  return { cleared: rows.length, issues: issueCount };
 }

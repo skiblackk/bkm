@@ -25,11 +25,19 @@ import NotificationCenter from './notification-center';
  * Structure is unchanged: four sections, everything that needs acting on
  * appears in the page body rather than the frame.
  */
-export function AdminRail({ tab, setTab, pendingCount }: {
+export function AdminRail({ tab, setTab, pendingCount, permissions = [] }: {
   tab: AdminTabId;
   setTab: (tab: AdminTabId) => void;
   pendingCount: number;
+  /**
+   * What this person holds. Used to keep sections they cannot enter out of the
+   * rail entirely — a section that opens onto "ask your manager" is a worse
+   * answer than one that was never offered. Defaults to empty, which hides the
+   * restricted sections rather than showing them.
+   */
+  permissions?: string[];
 }) {
+  const visibleTabs = ADMIN_TABS.filter((item) => item.id !== 'bridge' || permissions.includes('manage_system_bridge'));
   return (
     <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:flex lg:w-[236px] lg:flex-col bg-navy-deep text-white">
       {/* The brand sits on its own paper block, the way a letterhead does. */}
@@ -43,7 +51,7 @@ export function AdminRail({ tab, setTab, pendingCount }: {
       </div>
 
       <nav className="flex-1 space-y-1 px-3">
-        {ADMIN_TABS.map((item) => {
+        {visibleTabs.map((item) => {
           const active = item.id === tab;
           return (
             <button
