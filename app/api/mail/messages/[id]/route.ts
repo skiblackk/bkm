@@ -36,9 +36,16 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
      * own, with ids like 'test-b8bea219e5c6', were reachable this way and are the
      * likeliest thing the reader clicked.
      */
-    if (!/^[0-9a-zA-Z_-]{8,200}$/.test(id)) {
+    /* A Gmail message id is hexadecimal and nothing else.
+     *
+     * The earlier check allowed letters, dashes and underscores, which let a row
+     * uuid straight through — and the provider's rejection ("Invalid id value")
+     * was then shown to the reader as if it were our error. It never was; it was a
+     * uuid being posted where a message id belonged.
+     */
+    if (!/^[0-9a-f]{10,32}$/i.test(id)) {
       return NextResponse.json(
-        { error: 'That link does not point at a message. Open the folder and pick the email from the list.' },
+        { error: 'That link does not point at a message. Open the folder and pick the email from the list.', code: 'bad_message_id' },
         { status: 400 },
       );
     }
@@ -93,9 +100,18 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       // A message Gmail no longer has is a normal outcome, not a failure: it was
       // deleted, or the id belongs to a test rig. Say that, in words a person
       // can act on.
+      /* The provider's own wording is not shown.
+       *
+       * Google's messages are written for developers and include strings like
+       * "Invalid id value", which reads to a member of staff as though the whole
+       * system is broken. A 400 from the provider is a bad identifier; anything
+       * else is a provider problem. Both get said in plain words.
+       */
       const message = error.status === 404
         ? 'That message is no longer in the mailbox. It may have been deleted or moved.'
-        : error.message;
+        : error.status === 400
+          ? 'That message could not be identified. Refresh the list and open it again.'
+          : 'The mailbox provider could not return this message just now. Try again in a moment.';
       return NextResponse.json({ error: message }, { status });
     }
     // Never surface a database error string (e.g. "invalid input syntax for type

@@ -30,6 +30,7 @@ import {
   Sparkles,
   Star,
   X,
+  ArrowDownToLine,
 } from 'lucide-react';
 
 export // 'needs-reply' is the assistant's shortlist, not a Gmail folder: it answers
@@ -134,6 +135,15 @@ export default function MailInbox({
   // read as if it belonged to another.
   const [brief, setBrief] = useState<{ summary: string; requestedAction: string | null; keyFacts: string[]; priority: string; model: string } | null>(null);
   const [briefBusy, setBriefBusy] = useState(false);
+  /* "Let the assistant read attachments" — on by default, because an invoice's
+   * substance is in the file, not the covering line. Off is honoured: it is a
+   * permission, and a permission that cannot be withdrawn is not one. */
+  const [readAttachments, setReadAttachments] = useState(true);
+  const [briefAttachments, setBriefAttachments] = useState<{
+    opened: Array<{ filename: string; kind: string; note: string }>;
+    unreadable: Array<{ filename: string; note: string }>;
+    skipped: string[];
+  } | null>(null);
   const [briefError, setBriefError] = useState('');
   const [draftGoal, setDraftGoal] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
@@ -306,12 +316,16 @@ export default function MailInbox({
       const response = await fetch('/api/mail/assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'summarise', connectionId, messageId: selectedId }),
+        // The switch in the assistant panel decides whether its attachments are
+        // opened. Sending the flag explicitly means the reader's choice survives a
+        // reload rather than depending on a server default that might change.
+        body: JSON.stringify({ action: 'summarise', connectionId, messageId: selectedId, withAttachments: readAttachments }),
       });
       const payload = await response.json().catch(() => ({}));
       if (response.status === 409 && payload.needsReconnect) { onNeedsReconnect(); return; }
       if (!response.ok) { setBriefError(payload.error ?? 'The assistant could not summarise this message.'); return; }
       setBrief(payload.brief);
+      setBriefAttachments(payload.attachments ?? null);
     } catch {
       setBriefError('The assistant could not be reached.');
     } finally {
@@ -724,13 +738,30 @@ export default function MailInbox({
 
                   {open.attachments.length > 0 && (
                     <div className="mt-4 space-y-1.5">
-                      {open.attachments.map((file) => (
-                        <div key={file.providerAttachmentId} className="flex items-center gap-2 rounded-md border border-line bg-canvas/60 px-2.5 py-1.5">
-                          <Paperclip size={11} className="shrink-0 text-slate-400" />
-                          <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold text-slate-600">{file.filename}</span>
-                          <span className="shrink-0 text-[9.5px] text-slate-400">{Math.max(1, Math.round(file.size / 1024))} KB</span>
-                        </div>
-                      ))}
+                      {open.attachments.map((file) => {
+                        /* A paperclip that does nothing is a promise the app does
+                         * not keep. Each row downloads, through a route that scopes
+                         * the request to this person's own connection. */
+                        const href = `/api/mail/messages/${encodeURIComponent(open.id)}/attachments/${encodeURIComponent(file.providerAttachmentId)}?connectionId=${encodeURIComponent(connectionId)}&name=${encodeURIComponent(file.filename)}`;
+                        const readable = /^(pdf|csv|txt|tsv|md|xlsx|xls|xlsm|docx)$/i.test(file.filename.split('.').pop() ?? '');
+                        return (
+                          <a
+                            key={file.providerAttachmentId}
+                            href={href}
+                            className="flex items-center gap-2 rounded-md border border-line bg-canvas/60 px-2.5 py-1.5 transition hover:border-gold hover:bg-gold/10"
+                          >
+                            <Paperclip size={11} className="shrink-0 text-slate-400" />
+                            <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold text-slate-600">{file.filename}</span>
+                            {readable && (
+                              <span className="shrink-0 rounded bg-navy/8 px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wide text-navy">
+                                the assistant can read this
+                              </span>
+                            )}
+                            <span className="shrink-0 text-[9.5px] text-slate-400">{Math.max(1, Math.round(file.size / 1024))} KB</span>
+                            <ArrowDownToLine size={11} className="shrink-0 text-slate-400" />
+                          </a>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -760,6 +791,21 @@ export default function MailInbox({
                       </button>
                     </div>
 
+                    {/* The permission itself, next to the button it governs. */}
+                    <label className="mt-2 flex cursor-pointer items-start gap-2 rounded-md bg-canvas/70 px-2 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={readAttachments}
+                        onChange={(event) => { setReadAttachments(event.target.checked); setBriefAttachments(null); }}
+                        className="mt-0.5 h-3 w-3 accent-[#0f1f4b]"
+                      />
+                      <span className="text-[10px] leading-4 text-slate-600">
+                        Let the assistant read this email&apos;s attachments
+                        {open.attachments.length > 0 && <span className="text-slate-400"> · {open.attachments.length} file{open.attachments.length === 1 ? '' : 's'}</span>}
+                        <span className="block text-[9.5px] text-slate-400">Files are read to summarise and then discarded. Nothing is stored.</span>
+                      </span>
+                    </label>
+
                     {briefError && (
                       <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10.5px] leading-4 text-amber-800">
                         {briefError}
@@ -788,8 +834,30 @@ export default function MailInbox({
                             ))}
                           </ul>
                         )}
+                        {/* What was actually read, said plainly. An assistant
+                            that silently ignores an attachment and then summarises
+                            the covering note is worse than one that admits it. */}
+                        {briefAttachments && (briefAttachments.opened.length > 0 || briefAttachments.unreadable.length > 0 || briefAttachments.skipped.length > 0) && (
+                          <div className="mt-2 space-y-1 border-t border-line pt-1.5">
+                            {briefAttachments.opened.map((file) => (
+                              <p key={file.filename} className="flex items-start gap-1.5 text-[9.5px] leading-4 text-teal-800">
+                                <Paperclip size={9} className="mt-0.5 shrink-0" /> Read <span className="font-semibold">{file.filename}</span> ({file.note})
+                              </p>
+                            ))}
+                            {briefAttachments.unreadable.map((file) => (
+                              <p key={file.filename} className="flex items-start gap-1.5 text-[9.5px] leading-4 text-amber-800">
+                                <Paperclip size={9} className="mt-0.5 shrink-0" /> Could not read <span className="font-semibold">{file.filename}</span> — {file.note}
+                              </p>
+                            ))}
+                            {briefAttachments.skipped.map((line) => (
+                              <p key={line} className="flex items-start gap-1.5 text-[9.5px] leading-4 text-slate-500">
+                                <Paperclip size={9} className="mt-0.5 shrink-0" /> Not opened: {line}
+                              </p>
+                            ))}
+                          </div>
+                        )}
                         <p className="mt-2 border-t border-line pt-1.5 text-[9.5px] leading-4 text-slate-400">
-                          Read from the message text only. Check anything you will act on.
+                          Read from the message{readAttachments ? ' and its readable attachments' : ' text only'}. Check anything you will act on.
                         </p>
                       </div>
                     )}

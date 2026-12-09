@@ -126,12 +126,20 @@ export async function summariseMessage(input: {
   fromAddress: string | null;
   receivedAt: string | null;
   body: string;
+  /**
+   * Text read out of the message's attachments, already formatted with a
+   * per-file header. Null when there were none, or none could be read.
+   */
+  attachments?: string | null;
 }): Promise<MailBrief> {
   const { data, model } = await askJson<Omit<MailBrief, 'model'>>({
     system: [
       'You summarise business email for a Kenyan audit and advisory firm.',
-      'Answer from the message text ONLY. If a detail is not written in the message, do not state it.',
+      'Answer from the message text and any attachments ONLY. If a detail is not written in either, do not state it.',
       'Never invent dates, amounts, names, reference numbers or deadlines.',
+      'When an attachment is included, it usually carries the substance: an invoice number, an amount,',
+      'a period covered, a signature. Prefer the attachment for facts and say which file they came from.',
+      'If an attachment could not be read, say so in the summary rather than implying it was examined.',
       'Return JSON only, with exactly these keys: summary (string, one sentence, max 30 words),',
       'requestedAction (string or null — what the sender wants the reader to do, or null if informational),',
       'keyFacts (array of strings, max 5 — dates, amounts, references, deadlines quoted from the message;',
@@ -144,7 +152,8 @@ export async function summariseMessage(input: {
       `Subject: ${input.subject ?? '(no subject)'}`,
       `Received: ${input.receivedAt ?? 'unknown'}`,
       '',
-      trim(input.body, 6000),
+      trim(input.body, 4000),
+      ...(input.attachments ? ['', trim(input.attachments, 12000)] : []),
     ].join('\n'),
     maxTokens: 900,
   });

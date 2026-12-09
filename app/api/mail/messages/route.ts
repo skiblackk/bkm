@@ -4,7 +4,7 @@ import { isPermissionError } from '@/lib/permissions';
 import { getConnection, recordMailActivity } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { listMessages, MailProviderError, type MailFolder } from '@/lib/mail/gmail';
-import { findStored, folderCounts, listNeedsReply, listStored, readSyncState, saveMessages, writeSyncState } from '@/lib/mail/store';
+import { findStored, folderCounts, listNeedsReply, listStored, readSyncState, saveMessages, writeSyncState, type StoredMessage } from '@/lib/mail/store';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 
 export const runtime = 'nodejs';
@@ -14,6 +14,65 @@ export const maxDuration = 60;
 const FOLDERS: MailFolder[] = ['inbox', 'sent', 'drafts', 'starred', 'archived'];
 /** Not a Gmail folder: an answer to "what did the assistant think I should deal with". */
 const NEEDS_REPLY = 'needs-reply';
+
+type Verdict = { needsReply: boolean; category: string; priority: string; summary: string | null };
+
+/**
+ * The assistant's verdicts for a set of messages.
+ *
+ * One query for the whole page, because a badge that arrives after the list is a
+ * badge nobody waits for.
+ */
+async function loadVerdicts(connectionId: string, ids: string[]): Promise<Map<string, Verdict>> {
+  const map = new Map<string, Verdict>();
+  if (!ids.length) return map;
+  const admin = createSupabaseAdminClient();
+  if (!admin) return map;
+  const { data } = await admin
+    .from('mail_triage')
+    .select('provider_message_id, needs_reply, category, priority, summary')
+    .eq('connection_id', connectionId)
+    .in('provider_message_id', ids);
+  for (const row of data ?? []) {
+    map.set(String(row.provider_message_id), {
+      needsReply: row.needs_reply === true,
+      category: String(row.category ?? 'other'),
+      priority: String(row.priority ?? 'Normal'),
+      summary: (row.summary as string | null) ?? null,
+    });
+  }
+  return map;
+}
+
+/**
+ * The one shape the mail screen receives.
+ *
+ * It exists because two branches of this route disagreed about what `id` meant —
+ * one sent the Gmail message id, the other sent the database row uuid, and the
+ * screen could not tell them apart. It asked the provider to open a uuid and got
+ * "Invalid id value". A single mapping function is a dull thing to be grateful
+ * for, right up until the day two copies drift.
+ */
+function toApiMessage(message: StoredMessage, verdicts: Map<string, Verdict>) {
+  return {
+    id: message.providerMessageId,
+    triage: verdicts.get(message.providerMessageId) ?? null,
+    threadId: message.providerThreadId,
+    subject: message.subject,
+    from: message.fromName ?? message.fromAddress,
+    fromAddress: message.fromAddress,
+    to: message.toAddresses,
+    snippet: message.snippet,
+    isUnread: message.isUnread,
+    isStarred: message.isStarred,
+    hasAttachments: message.hasAttachments,
+    date: message.internalDate,
+    // Included so a row can say "found in Spam" rather than silently listing a
+    // message that is not where the person would look for it.
+    labels: message.labels,
+  };
+}
+
 
 function isFolder(value: string | null): value is MailFolder {
   return value !== null && (FOLDERS as string[]).includes(value);
@@ -133,41 +192,10 @@ export async function GET(request: Request) {
           { status: 404 },
         );
       }
-      const admin = createSupabaseAdminClient();
-      let triage: { needsReply: boolean; category: string; priority: string; summary: string | null } | null = null;
-      if (admin) {
-        const { data } = await admin
-          .from('mail_triage')
-          .select('needs_reply, category, priority, summary')
-          .eq('connection_id', connection.id)
-          .eq('provider_message_id', oneMessage)
-          .maybeSingle();
-        if (data) {
-          triage = {
-            needsReply: data.needs_reply === true,
-            category: String(data.category ?? 'other'),
-            priority: String(data.priority ?? 'Normal'),
-            summary: (data.summary as string | null) ?? null,
-          };
-        }
-      }
+      const verdicts = await loadVerdicts(connection.id, [oneMessage]);
       return NextResponse.json({
         folder: folderParam ?? 'inbox',
-        messages: [{
-          id: found.providerMessageId,
-          triage,
-          threadId: found.providerThreadId,
-          subject: found.subject,
-          from: found.fromName ?? found.fromAddress,
-          fromAddress: found.fromAddress,
-          to: found.toAddresses,
-          snippet: found.snippet,
-          isUnread: found.isUnread,
-          isStarred: found.isStarred,
-          hasAttachments: found.hasAttachments,
-          date: found.internalDate,
-          labels: found.labels,
-        }],
+        messages: [toApiMessage(found, verdicts)],
         total: 1,
         counts: await folderCounts(connection.id),
         page: 0,
@@ -183,7 +211,23 @@ export async function GET(request: Request) {
         listNeedsReply({ connectionId: connection.id }),
         folderCounts(connection.id),
       ]);
-      return NextResponse.json({ folder: NEEDS_REPLY, messages: needs, total: needs.length, counts, page: 0, sync: null });
+      /* These are store records, not client payloads.
+       *
+       * Returning them as-is put a row uuid in `id`, and the panel then asked for
+       * that uuid as if it were a Gmail message id — the provider refused, the
+       * route reported "Invalid id value", and the Needs reply list could not open
+       * a single one of its own rows. Every other branch already spoke the client
+       * shape; this one now does too, through the same helper.
+       */
+      const verdicts = await loadVerdicts(connection.id, needs.map((item) => item.providerMessageId));
+      return NextResponse.json({
+        folder: NEEDS_REPLY,
+        messages: needs.map((item) => toApiMessage(item, verdicts)),
+        total: needs.length,
+        counts,
+        page: 0,
+        sync: null,
+      });
     }
 
     const limit = 25;
@@ -221,23 +265,7 @@ export async function GET(request: Request) {
       page,
       total,
       pageSize: limit,
-      messages: messages.map((message) => ({
-        id: message.providerMessageId,
-        triage: verdicts.get(message.providerMessageId) ?? null,
-        threadId: message.providerThreadId,
-        subject: message.subject,
-        from: message.fromName ?? message.fromAddress,
-        fromAddress: message.fromAddress,
-        to: message.toAddresses,
-        snippet: message.snippet,
-        isUnread: message.isUnread,
-        isStarred: message.isStarred,
-        hasAttachments: message.hasAttachments,
-        date: message.internalDate,
-        // Included so the row can say "found in Spam" rather than silently
-        // listing a message that is not where the person would look for it.
-        labels: message.labels,
-      })),
+      messages: messages.map((message) => toApiMessage(message, verdicts)),
       counts,
       sync: {
         lastFullSyncAt: sync.lastFullSyncAt,

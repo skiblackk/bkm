@@ -5,6 +5,7 @@ import { getConnection, readRefreshToken, recordMailActivity } from '@/lib/mail/
 import { getAccessToken } from '@/lib/mail/tokens';
 import { getMessageBody, createDraft, MailProviderError } from '@/lib/mail/gmail';
 import { summariseMessage, draftReply, AssistantUnavailable } from '@/lib/mail/assistant';
+import { attachmentPrompt, readAttachments } from '@/lib/mail/attachments';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -38,6 +39,8 @@ export async function POST(request: Request) {
       messageId?: string;
       goal?: string;
       kind?: string;
+      /** false = summarise the message only, ignoring its attachments. */
+      withAttachments?: boolean;
     };
 
     const action = String(body.action ?? '').trim();
@@ -91,12 +94,33 @@ export async function POST(request: Request) {
         messageId,
       });
 
+      /* Read what is attached before deciding what the message says.
+       *
+       * Most emails that matter to this firm carry their content in the file, not
+       * the covering line. A summary of "please see attached" is worth nothing;
+       * a summary of the invoice inside it is the whole point.
+       *
+       * `withAttachments: false` is honoured for anyone who wants the message read
+       * without its files — the reader decides, not the code.
+       */
+      const withAttachments = body.withAttachments !== false;
+      const read = withAttachments && message.attachments.length
+        ? await readAttachments({
+            provider: connection.provider,
+            accessToken: token.accessToken,
+            messageId,
+            attachments: message.attachments,
+          })
+        : { digests: [], skipped: [] };
+      const attachmentsBlock = attachmentPrompt(read.digests, read.skipped);
+
       const brief = await summariseMessage({
         subject: message.subject,
         fromName: message.fromName,
         fromAddress: message.fromAddress,
         receivedAt: message.sentAt,
         body: message.textBody || message.subject || '',
+        attachments: attachmentsBlock,
       });
 
       await recordMailActivity({
@@ -108,7 +132,17 @@ export async function POST(request: Request) {
         request,
       }).catch(() => undefined);
 
-      return NextResponse.json({ brief, sendAllowed: false });
+      return NextResponse.json({
+        brief,
+        sendAllowed: false,
+        // Said out loud rather than implied: "read 2 attachments" and "read none,
+        // the invoice was a scan" are very different answers to the same click.
+        attachments: {
+          opened: read.digests.filter((file) => file.text).map((file) => ({ filename: file.filename, kind: file.kind, note: file.note })),
+          unreadable: read.digests.filter((file) => !file.text).map((file) => ({ filename: file.filename, note: file.note })),
+          skipped: read.skipped,
+        },
+      });
     }
 
     /* ------------------------------------------------------------------ *
@@ -132,12 +166,29 @@ export async function POST(request: Request) {
         accessToken: token.accessToken,
         messageId,
       });
+      /* A reply to an invoice that cannot name the invoice is a bad reply.
+       *
+       * The attachment text goes into the thread body so the model can quote the
+       * reference number, the amount and the period — the three things a person
+       * would otherwise have to retype from the file. Same rule as everywhere
+       * else: read, use, discard. Nothing is stored. */
+      const draftRead = body.withAttachments !== false && message.attachments.length
+        ? await readAttachments({
+            provider: connection.provider,
+            accessToken: token.accessToken,
+            messageId,
+            attachments: message.attachments,
+            maxFiles: 2,
+          })
+        : { digests: [], skipped: [] };
+      const draftAttachmentText = attachmentPrompt(draftRead.digests, draftRead.skipped);
+
       thread.push({
         from: message.fromAddress ?? 'unknown',
         to: message.toAddresses.join(', '),
         subject: message.subject,
         date: message.sentAt,
-        body: message.textBody,
+        body: [message.textBody, draftAttachmentText].filter(Boolean).join('\n\n'),
       });
       // Gmail's own thread id is the reliable way to pull the rest of the
       // conversation, and the provider is the source of truth for it.

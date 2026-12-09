@@ -338,6 +338,44 @@ function attachments(part: GmailPart | undefined, depth = 0): MessageBody['attac
   return [...own, ...(part.parts ?? []).flatMap((child) => attachments(child, depth + 1))];
 }
 
+/**
+ * One attachment's bytes.
+ *
+ * `messages.attachments.get` returns base64url in a JSON wrapper, so a 10 MB
+ * invoice arrives as a 13 MB string. Decoded here before it reaches anything that
+ * might store it — attachment contents are read and then dropped, exactly like a
+ * message body. Nothing in this file writes mail data to disk.
+ */
+export async function getAttachment(input: {
+  provider: 'google' | 'microsoft';
+  accessToken: string;
+  messageId: string;
+  attachmentId: string;
+  maxBytes?: number;
+}): Promise<{ bytes: Buffer; mimeType: string | null; filename: string | null }> {
+  if (input.provider !== 'google') {
+    throw new MailProviderError('Microsoft 365 attachments are not implemented yet.', 501, 'not_implemented');
+  }
+  const data = await gmailFetch<{
+    size?: number;
+    data?: string;
+    attachmentId?: string;
+  }>(`${GMAIL}/messages/${encodeURIComponent(input.messageId)}/attachments/${encodeURIComponent(input.attachmentId)}`, input.accessToken);
+
+  // Refuse absurd payloads before allocating: a 40 MB attachment in a serverless
+  // function is an out-of-memory crash, not a slow request.
+  const limit = input.maxBytes ?? 12 * 1024 * 1024;
+  if ((data.size ?? 0) > limit) {
+    throw new MailProviderError(
+      `That attachment is ${Math.round((data.size ?? 0) / 1024 / 1024)} MB. Attachments over 12 MB are not read — download it from Gmail instead.`,
+      413,
+      'too_large',
+    );
+  }
+  const bytes = Buffer.from(data.data ?? '', 'base64url');
+  return { bytes, mimeType: null, filename: null };
+}
+
 /** One message, in full. Called when the employee opens it; never persisted. */
 export async function getMessageBody(input: {
   provider: 'google' | 'microsoft';
