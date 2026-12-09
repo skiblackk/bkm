@@ -170,6 +170,8 @@ export async function POST(request: Request) {
     const thread: Array<{ from: string; to: string; subject: string | null; date: string | null; body: string }> = [];
 
     const messageId = String(body.messageId ?? '').trim();
+    /** The subject of the message being answered, for the notification text. */
+    let sourceSubject = '';
     if (messageId) {
       const message = await getMessageBody({
         provider: connection.provider,
@@ -193,6 +195,7 @@ export async function POST(request: Request) {
         : { digests: [], skipped: [] };
       const draftAttachmentText = attachmentPrompt(draftRead.digests, draftRead.skipped);
 
+      sourceSubject = message.subject ?? '';
       thread.push({
         from: message.fromAddress ?? 'unknown',
         to: message.toAddresses.join(', '),
@@ -300,7 +303,7 @@ export async function POST(request: Request) {
         category: 'mail_draft_ready',
         priority: 'normal',
         title: `Draft ready — ${recipients[0]}`.slice(0, 160),
-        body: `The assistant wrote a reply to "${(messageId ? draft.subject : draft.subject) || 'your message'}". Read it, then send it yourself.`.slice(0, 500),
+        body: `A reply to "${(sourceSubject || 'your message').slice(0, 120)}" is written and waiting. Read it, then send it yourself — nothing has been sent.`.slice(0, 500),
         link_path: draftLink.slice(0, 500),
         related_type: 'mail',
         dedupe_key: `mail-draft-${saved.draftId}`,
