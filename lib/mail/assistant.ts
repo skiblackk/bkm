@@ -205,6 +205,13 @@ export async function draftReply(input: {
       'Do not invent facts, figures, dates, fees, references or commitments. If the goal needs a fact that is',
       'not in the thread, refer to it as something to be confirmed rather than making one up.',
       'Use a greeting and a sign-off. Address the recipient by the name in the thread if one appears.',
+      /* A model asked to sign a message will happily write "[Your Name]" and
+       * consider the job done. A draft that goes out with a placeholder in the
+       * signature is worse than no draft, because it is the kind of thing a
+       * person sends without re-reading. The name and role are facts we hold;
+       * they go in the prompt and they are checked for afterwards. */
+      `Sign off as ${input.senderName}, ${input.senderRole}, BenKim Associates. Never use a placeholder such as`,
+      '"[Your Name]", "[Name]" or "XX" anywhere in the message — write the real name or leave the signature to one line.',
       'Return JSON only with keys: subject (string) and body (string, plain text with real line breaks,',
       'no markdown, no asterisks, no bullet characters).',
       input.kind === 'proposal'
@@ -220,8 +227,28 @@ export async function draftReply(input: {
     maxTokens: 1600,
   });
 
-  const text = String(data.body ?? '').trim();
+  let text = String(data.body ?? '').trim();
   if (!text) throw new Error('The AI model returned an empty draft.');
+
+  /* Enforce the signature in code, not by asking politely.
+   *
+   * The first draft this feature produced for a real user ended "Kind regards,
+   * [Your Name], BenKim Associates". A prompt that forbids placeholders reduces
+   * the chance; only a substitution removes it. The name is known, so anything
+   * still shaped like a placeholder is replaced with it and the remaining
+   * variants are collapsed.
+   */
+  if (input.senderName) {
+    const placeholders = /\[\s*(your\s*)?name\s*\]|\{\{\s*(your\s*)?name\s*\}\}|\byour\s+name\b(?=\s*[,.]?\s*$)/gi;
+    if (placeholders.test(text)) {
+      text = text
+        .replace(/\[\s*(your\s*)?name\s*\]/gi, input.senderName)
+        .replace(/\{\{\s*(your\s*)?name\s*\}\}/gi, input.senderName);
+    }
+    // "[Company]" and similar empty brackets are never acceptable in an outgoing
+    // message either; the firm's name is not in question.
+    text = text.replace(/\[\s*(your\s*)?(company|firm|organisation|organization)\s*\]/gi, 'BenKim Associates');
+  }
 
   // A plain-text body is the deliverable. HTML is generated from it by escaping
   // and keeping line breaks, so the two parts can never disagree — no second
