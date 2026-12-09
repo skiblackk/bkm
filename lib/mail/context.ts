@@ -91,7 +91,7 @@ export async function mailContextFor(input: {
     admin.from('engagements').select('name, type, status, deadline, progress').eq('client_id', clientId).is('deleted_at', null).limit(6),
     admin.from('tasks').select('title, status, due_date').eq('client_id', clientId).neq('status', 'Completed').limit(6),
     input.canSeeFinance
-      ? admin.from('quotations').select('id, number, status, service, currency, total, issue_date, valid_until, payment_terms').eq('client_id', clientId).is('deleted_at', null).order('created_at', { ascending: false }).limit(4)
+      ? admin.from('quotations').select('id, quotation_number, status, service_type, currency, total, issue_date, valid_until, payment_terms').eq('client_id', clientId).is('deleted_at', null).order('created_at', { ascending: false }).limit(4)
       : Promise.resolve({ data: null }),
     // Invoices the firm has issued. Same rule as quotations: only for people
     // allowed to see finance, and only ever quoted, never recalculated.
@@ -136,9 +136,9 @@ export async function mailContextFor(input: {
   for (const quotation of (quotations ?? []) as Array<Record<string, unknown>>) {
     documents.push({
       kind: 'quotation',
-      number: String(quotation.number ?? ''),
+      number: String(quotation.quotation_number ?? ''),
       clientName,
-      service: String(quotation.service ?? ''),
+      service: String(quotation.service_type ?? ''),
       currency: String(quotation.currency ?? 'KES'),
       total: Number(quotation.total ?? 0),
       issued: quotation.issue_date ? String(quotation.issue_date) : null,
@@ -149,8 +149,8 @@ export async function mailContextFor(input: {
     // The fact line is what the writer reads first; the document block below it
     // carries the figures it is allowed to quote.
     facts.push({
-      label: `Quotation ${quotation.number}`,
-      value: `${String(quotation.service ?? '')} · ${money(String(quotation.currency ?? 'KES'), Number(quotation.total ?? 0))} · ${String(quotation.status ?? '')}`,
+      label: `Quotation ${quotation.quotation_number}`,
+      value: `${String(quotation.service_type ?? '')} · ${money(String(quotation.currency ?? 'KES'), Number(quotation.total ?? 0))} · ${String(quotation.status ?? '')}`,
     });
   }
 
@@ -204,11 +204,15 @@ export async function recentFirmDocuments(input: {
   const limit = Math.min(input.limit ?? 12, 25);
 
   if (input.kind === 'invoice') {
-    const { data } = await admin
+    const { data, error } = await admin
       .from('invoices')
       .select('invoice_number, status, total, issue_date, due_date, currency, clients(name), quotation_id')
       .order('created_at', { ascending: false })
       .limit(limit);
+    // A wrong column name used to look exactly like an empty register: the
+    // reader was told "no invoice on file" while four quotations sat in the
+    // table. Silent emptiness is the most expensive kind of bug here.
+    if (error) throw new Error(`invoices could not be read: ${error.message}`);
     return ((data ?? []) as Array<Record<string, unknown>>).map((row) => {
       const client = row.clients as { name?: string } | null;
       return {
@@ -226,19 +230,20 @@ export async function recentFirmDocuments(input: {
     });
   }
 
-  const { data } = await admin
+  const { data, error } = await admin
     .from('quotations')
-    .select('number, status, service, currency, total, issue_date, valid_until, payment_terms, clients(name)')
+    .select('quotation_number, status, service_type, currency, total, issue_date, valid_until, payment_terms, clients(name)')
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
     .limit(limit);
+  if (error) throw new Error(`quotations could not be read: ${error.message}`);
   return ((data ?? []) as Array<Record<string, unknown>>).map((row) => {
     const client = row.clients as { name?: string } | null;
     return {
       kind: 'quotation' as const,
-      number: String(row.number ?? ''),
+      number: String(row.quotation_number ?? ''),
       clientName: client?.name ?? '',
-      service: String(row.service ?? ''),
+      service: String(row.service_type ?? ''),
       currency: String(row.currency ?? 'KES'),
       total: Number(row.total ?? 0),
       issued: row.issue_date ? String(row.issue_date) : null,
