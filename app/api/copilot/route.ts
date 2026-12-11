@@ -169,6 +169,13 @@ async function llmAnswer(question: string, session: DemoSession, history: Array<
   const messages: Array<Record<string, unknown>> = [
     { role: 'system', content: `You are the BKM Management Copilot for ${session.name} (${session.role}). Today is ${businessDate()} in Africa/Nairobi — use that year. Answer from the approved tools only; never invent people, attendance, tasks or figures. Quote the exact dates a tool returned rather than restating them. When a tool reports a denial, explain that the user lacks permission instead of guessing. Distinguish confirmed facts from possible explanations. Consequential actions come back as drafts requiring confirmation.
 
+Accuracy rules, which matter more than style:
+- A tool that returns ok:false has NOT returned zero. Say the lookup failed and why, and never report the figure as 0.
+- If a tool's result includes an "interpretation" field, that is the meaning of the numbers — use it, do not restate the raw counts as if they were findings.
+- "Missing records" means named people have no attendance row on a working day. Never describe missing records as "no attendance" or "nobody was in"; say how many people and name them.
+- If counts.removed is above zero on the client register, say plainly that records were removed, and that the firm's register is not empty but cleared. Do not describe a cleared register as a new one.
+- Never answer with a single bare number and nothing else. One sentence of meaning, then the figures.
+
 Style: your answer is shown in a formatted panel that renders plain text, NOT markdown. Never use asterisks, underscores, hash signs, backticks or pipe tables. Open with one short sentence giving the headline finding, then put each figure on its own line as "Label: value" with a label of at most four words (for example "Late arrivals: 0"). Use lines beginning with "- " for grouped detail, and numbered lines for recommendations. Keep lines under about 90 characters and never restate the same figure twice, because the interface already shows the underlying data beneath your answer.` },
     // Keep history small and plain: only real user/assistant text, no empty
     // entries and no oversized markdown tables, which the provider rejects.
@@ -274,9 +281,18 @@ export async function POST(request: Request) {
       answer = await routeQuestion(question, session, history.map((h) => h.content));
       if (engineError) {
         answer.engineError = engineError;
-        answer.answer = `[Live model unavailable — this answer came from the deterministic record reader, not the AI model.] ${engineError}
-
-${answer.answer}`;
+        /* Say that the answer is not from the model, and say it first — but do
+         * not paste the provider's own words into a manager's screen.
+         *
+         * "The live AI model returned HTTP 429" tells nobody anything they can
+         * act on, and a rate limit is not a fault in the firm's data. The
+         * engineError still travels in the JSON and is logged, so the detail is
+         * not lost; it just is not the reader's problem. */
+        const busy = /\b429\b|rate limit|quota/i.test(engineError);
+        const why = busy
+          ? 'The assistant model is busy right now, so this answer was assembled directly from your records instead of written by the model.'
+          : 'The assistant model could not be reached, so this answer was assembled directly from your records instead of written by the model.';
+        answer.answer = `[Not from the AI model — ${why}]\n\n${answer.answer}`;
       }
     }
     answer.conversationId = conversationId;

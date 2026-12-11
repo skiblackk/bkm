@@ -38,17 +38,88 @@ function deny(tool: string, permissions: string[]): ToolResult {
   return { tool, ok: false, denied: true, summary: `You do not have permission for this (${permissions.join(' or ')} required). Nothing was retrieved.`, scope: 'none' };
 }
 
+
+/**
+ * Which days count as working days.
+ *
+ * `attendance_settings.working_days` is a Postgres text array. PostgREST
+ * delivers it as ["Mon","Tue","Wed","Thu","Fri"], and the previous code did
+ * `String(array).split(',').map(parseInt)` — which yields ["Mon"...] split on
+ * the commas inside the JSON, so parseInt("Mon") is NaN and parseInt('"Tue"')
+ * is NaN. Every day became a non-working day.
+ *
+ * The consequence was not cosmetic. Missing attendance is only counted on
+ * working days, so the copilot could never report that anyone had failed to
+ * check in, on any date, ever. Asked for today's attendance it answered "no
+ * staff recorded attendance today, missing records: 0" while thirteen active
+ * staff had in fact not checked in. It also reported the schedule as
+ * "Check-in expected at 08:00:00" — the raw column — which is the kind of
+ * detail that tells a reader the machine did not look.
+ *
+ * Accepts the array, a comma string of numbers (1=Mon..7=Sun), a comma string
+ * of names, or nothing at all, and always returns day numbers with Sunday as 7.
+ */
+const DAY_NAMES: Record<string, number> = { mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, sun: 7 };
+
+export function parseWorkingDays(raw: unknown): number[] {
+  const out = new Set<number>();
+  const add = (token: unknown) => {
+    if (token === null || token === undefined) return;
+    const text = String(token).replace(/["'\s{}[\]]/g, '').toLowerCase();
+    if (!text) return;
+    const numeric = Number(text);
+    if (Number.isInteger(numeric) && numeric >= 1 && numeric <= 7) { out.add(numeric); return; }
+    if (Number.isInteger(numeric) && numeric === 0) { out.add(7); return; } // 0 = Sunday in JS
+    const named = DAY_NAMES[text.slice(0, 3)];
+    if (named) out.add(named);
+  };
+  if (Array.isArray(raw)) raw.forEach(add);
+  else if (typeof raw === 'string') raw.split(',').forEach(add);
+  // An unreadable setting must never make every day a holiday: fall back to the
+  // Mon-Fri week the firm actually works.
+  if (!out.size) return [1, 2, 3, 4, 5];
+  return Array.from(out).sort((a, b) => a - b);
+}
+
+const DAY_LABEL = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/** "08:15:00" → 29700 seconds. Null when the value is not a time. */
+function timeToSeconds(value: string | null | undefined): number | null {
+  const match = String(value ?? '').match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return null;
+  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3] ?? 0);
+}
+
+function startOfDaySeconds(value: string): number {
+  return timeToSeconds(value) ?? 0;
+}
+
+/** "08:00" rather than "08:00:00" — and never a bare column value. */
+export function prettyTime(value: string | null | undefined): string {
+  const text = String(value ?? '').trim();
+  const match = text.match(/^(\d{2}):(\d{2})/);
+  if (!match) return text;
+  return `${match[1]}:${match[2]}`;
+}
+
 function fmtDate(value: string | null | undefined): string {
   return value ? String(value).slice(0, 10) : '';
 }
 
 export function resolvePeriod(from?: string, to?: string): { from: string; to: string; label: string } {
-  const today = new Date();
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
-  const TODAY = businessDate();
+  /* Anchored to the firm's day, not the server's.
+   *
+   * This read `new Date()` — the Vercel server clock, which is UTC — while
+   * every other date in the system comes from businessDate() in Africa/Nairobi.
+   * Nairobi runs three hours ahead, so between 21:00 and midnight UTC the
+   * copilot's "today" was yesterday, and an audit or attendance question asked
+   * in the early morning Nairobi time silently excluded today's records. */
   const parse = (s?: string) => (s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null);
-  const toDate = parse(to) ?? iso(today);
-  const fromDate = parse(from) ?? iso(new Date(today.getTime() - 7 * 86400000));
+  const TODAY = businessDate();
+  const base = new Date(`${TODAY}T00:00:00Z`);
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const toDate = parse(to) ?? TODAY;
+  const fromDate = parse(from) ?? iso(new Date(base.getTime() - 7 * 86400000));
   return { from: fromDate, to: toDate, label: `${fromDate} → ${toDate}` };
 }
 
@@ -71,7 +142,7 @@ async function attendanceFindings(from: string, to: string) {
   const days: string[] = [];
   const start = new Date(from + 'T00:00:00Z'); const end = new Date(to + 'T00:00:00Z');
   for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
-  const workingDays = String(settings?.working_days ?? '1,2,3,4,5').split(',').map((x) => parseInt(x, 10));
+  const workingDays = parseWorkingDays(settings?.working_days);
   const byKey = new Map<string, { status: string; check_in: string | null; check_out: string | null }>();
   for (const r of (records ?? []) as Array<{ staff_id: string; attendance_date: string; status: string; check_in: string | null; check_out: string | null }>) byKey.set(`${r.staff_id}|${String(r.attendance_date).slice(0, 10)}`, r);
   for (const [id, entry] of Array.from(perPerson)) {
@@ -82,13 +153,21 @@ async function attendanceFindings(from: string, to: string) {
       if (row) {
         if (row.status === 'On Leave' || onLeave(id, day)) entry.leaveDates.push(day);
         else if (row.check_in && configured && expected) {
+          /* The grace period was added by arithmetic on the minutes string:
+           * `em + grace` padded to two digits. With a 08:00 start and a 15
+           * minute grace that is "08:15" and correct; with 08:50 and 15 it is
+           * "08:65", which every check-in is earlier than, so nobody is ever
+           * late. It also compared a timestamp with a bare time, and ignored
+           * the row's own status. Minutes are now converted properly and the
+           * comparison uses the actual clock time. */
           const checkIn = row.check_in.slice(11, 19);
-          const [eh, em] = expected.split(':').map(Number);
-          const limit = `${String(eh).padStart(2, '0')}:${String(em + grace).padStart(2, '0')}:59`;
-          if (checkIn > limit) entry.lateDates.push(day);
+          const limitSeconds = startOfDaySeconds(expected) + grace * 60;
+          const checkInSeconds = timeToSeconds(checkIn);
+          if (checkInSeconds !== null && checkInSeconds > limitSeconds) entry.lateDates.push(day);
           else entry.presentDates.push(day);
         } else if (row.status === 'Absent') entry.missingDates.push(day);
-        else entry.presentDates.push(day);
+        else if (row.check_in) entry.presentDates.push(day);
+        else entry.missingDates.push(day);
       } else if (isWorkingDay) {
         if (onLeave(id, day)) entry.leaveDates.push(day);
         else entry.missingDates.push(day);
@@ -96,10 +175,43 @@ async function attendanceFindings(from: string, to: string) {
     }
   }
   const people = Array.from(perPerson.entries()).map(([id, entry]) => ({ id, ...entry, lateCount: entry.lateDates.length, missingCount: entry.missingDates.length, presentCount: entry.presentDates.length, leaveCount: entry.leaveDates.length })).filter((p) => p.lateCount + p.missingCount + p.presentCount + p.leaveCount > 0);
+  const totals = {
+    late: people.reduce((s, p) => s + p.lateCount, 0),
+    missing: people.reduce((s, p) => s + p.missingCount, 0),
+    present: people.reduce((s, p) => s + p.presentCount, 0),
+    onLeave: people.reduce((s, p) => s + p.leaveCount, 0),
+  };
+  const workingDayText = workingDays.map((d) => DAY_LABEL[d]).join(', ');
+
+  /* "Missing" is a real claim about real people, so the answer names them.
+   * A total of 13 tells a manager nothing they can act on; "these thirteen have
+   * no record for today" tells them where to look. Leave is excluded, because a
+   * person on approved leave has not failed to check in. */
+  const notCheckedIn = people
+    .filter((p) => p.missingCount > 0)
+    .map((p) => ({ name: p.name, dates: p.missingDates.slice(0, 5) }))
+    .slice(0, 15);
+  const late = people
+    .filter((p) => p.lateCount > 0)
+    .map((p) => ({ name: p.name, times: p.lateCount }))
+    .sort((a, b) => b.times - a.times)
+    .slice(0, 10);
+
   return {
-    configured, schedule: configured ? `Check-in expected at ${expected} with ${grace} minute grace` : 'No working schedule configured',
-    period: { from, to }, people,
-    totals: { late: people.reduce((s, p) => s + p.lateCount, 0), missing: people.reduce((s, p) => s + p.missingCount, 0), present: people.reduce((s, p) => s + p.presentCount, 0), onLeave: people.reduce((s, p) => s + p.leaveCount, 0) },
+    configured,
+    schedule: configured
+      ? `Check-in expected at ${prettyTime(expected)} with ${grace} minute grace, working ${workingDayText}`
+      : 'No working schedule configured',
+    period: { from, to },
+    people,
+    totals,
+    notCheckedIn,
+    late,
+    /* Said out loud so the model cannot answer "no staff recorded attendance
+     * today, missing records: 0" while thirteen people have no record. */
+    interpretation: totals.present + totals.late === 0 && totals.missing > 0
+      ? `Nobody has a check-in recorded in this period, and ${totals.missing} working-day record(s) are missing across ${notCheckedIn.length} people. That is not an empty register — it is an unrecorded one.`
+      : `${totals.present} present, ${totals.late} late, ${totals.missing} missing, ${totals.onLeave} on approved leave.`,
   };
 }
 
@@ -300,16 +412,54 @@ export async function executeTool(name: string, args: Record<string, unknown>, s
       case 'client_portfolio': {
         if (!hasPermission(session, 'view_clients') && !hasPermission(session, 'manage_clients') && !session.isAdmin) return deny(name, ['view_clients', 'manage_clients']);
         const admin = db();
-        const { data: rows } = await admin
-          .from('clients')
-          .select('id, name, industry, location, status, relationship_type, document_count, outstanding_requests, created_at')
-          .is('deleted_at', null)
-          .order('name');
+        /* Two queries, because "the register is empty" and "every client has been
+         * removed" are different sentences and the copilot was saying the first
+         * for the second.
+         *
+         * On 11 December an administrator removed all nine client records in one
+         * action. From then on, asked how many clients the firm had, the copilot
+         * answered "The client register is empty. No organisations have been
+         * added yet." — which is both wrong and reassuring, in the one situation
+         * where a manager most needs to be told something alarming. */
+        const [{ data: rows, error: liveError }, { data: removedRows }] = await Promise.all([
+          admin
+            .from('clients')
+            .select('id, name, industry, location, status, relationship_type, document_count, outstanding_requests, created_at')
+            .is('deleted_at', null)
+            .order('name'),
+          admin
+            .from('clients')
+            .select('id, name, deleted_at, deleted_reason')
+            .not('deleted_at', 'is', null)
+            .order('deleted_at', { ascending: false }),
+        ]);
+        // A failed query is not an empty register. Saying so is the whole point
+        // of this tool, and a database error dressed as "0 clients" is the most
+        // dangerous wrong answer it can give.
+        if (liveError) {
+          return {
+            tool: name, ok: false,
+            summary: `I could not read the client register: ${liveError.message}. That is a failed lookup, not an empty register — do not report the client count as zero.`,
+            scope: 'client register', data: { error: true },
+          };
+        }
         const all = (rows ?? []) as Array<{ id: string; name: string; industry: string; location: string; status: string; relationship_type: string | null; document_count: number | null; outstanding_requests: number | null }>;
+        const removed = (removedRows ?? []) as Array<{ id: string; name: string; deleted_at: string; deleted_reason: string | null }>;
         const wantedStatus = String(args.status ?? '').trim();
         const list = wantedStatus ? all.filter((c) => c.status.toLowerCase() === wantedStatus.toLowerCase()) : all.filter((c) => c.status !== 'Archived');
         const active = list.filter((c) => c.status === 'Active');
-        if (!list.length) return { tool: name, ok: true, summary: `The client register is empty${wantedStatus ? ` for status ${wantedStatus}` : ''}. No organisations have been added yet.`, data: { clients: [], counts: { total: 0, active: 0 } }, scope: 'client register' };
+        if (!list.length) {
+          if (removed.length) {
+            const names = removed.slice(0, 9).map((c) => c.name).join('; ');
+            return {
+              tool: name, ok: true,
+              summary: `No live clients. ${removed.length} client record(s) have been removed from the register${wantedStatus ? ` and none are Active` : ''}: ${names}. Most recent removal ${fmtDate(removed[0].deleted_at)}${removed[0].deleted_reason ? ` (${removed[0].deleted_reason})` : ''}. This is not an empty firm — it is a register that has been cleared. Check the audit trail before recreating anything.`,
+              data: { counts: { total: 0, active: 0, removed: removed.length }, clients: [], removed },
+              scope: 'client register (live and removed)',
+            };
+          }
+          return { tool: name, ok: true, summary: `The client register is empty${wantedStatus ? ` for status ${wantedStatus}` : ''}. No organisations have been added yet.`, data: { clients: [], counts: { total: 0, active: 0, removed: 0 } }, scope: 'client register' };
+        }
         const described = list.slice(0, 40).map((c) => ({
           name: c.name,
           industry: c.industry,
@@ -324,7 +474,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, s
           tool: name,
           ok: true,
           summary: `${active.length} active organisation${active.length === 1 ? '' : 's'} on the register (${list.length} in total including other statuses; ${suppliers} of them ${suppliers === 1 ? 'is a supplier' : 'are suppliers'} BKM pays). Active: ${active.map((c) => `${c.name} (${c.industry}, ${c.location})`).join('; ') || 'none'}.`,
-          data: { counts: { total: list.length, active: active.length, suppliers }, clients: described },
+          data: { counts: { total: list.length, active: active.length, suppliers, removed: removed.length }, clients: described, removed },
           scope: 'client register (names, industry, location, status, relationship)',
         };
       }
