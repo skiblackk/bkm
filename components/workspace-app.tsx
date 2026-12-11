@@ -372,7 +372,7 @@ function ClientsView({ data, onNavigate, refresh }: { data: DemoSnapshot; onNavi
   // Duplicate guard. It queries as the name is typed, because the moment to
   // stop a duplicate is before the record is written — after that the history
   // is already split across two clients and someone has to merge them by hand.
-  const [duplicates, setDuplicates] = useState<Array<{ id: string; name: string; status: string; contactEmail: string; reason: string; score: number }>>([]);
+  const [duplicates, setDuplicates] = useState<Array<{ id: string; name: string; status: string; contactEmail: string; reason: string; score: number; removedAt?: string }>>([]);
   const [dismissedDuplicates, setDismissedDuplicates] = useState(false);
   useEffect(() => {
     const name = form.name.trim();
@@ -445,7 +445,9 @@ function ClientsView({ data, onNavigate, refresh }: { data: DemoSnapshot; onNavi
                 {duplicates.length === 1 ? 'This client may already be on file' : `This client may already be on file ${duplicates.length} times`}
               </div>
               <p className="mt-1 text-[11px] leading-5 text-amber-900/80">
-                Adding a second record splits the client&apos;s history, documents and engagements across two files. Open the existing record instead if it is the same organisation.
+                {duplicates.some((duplicate) => duplicate.removedAt)
+                  ? 'One or more of these matches was removed from the register. Adding a new record will not bring that history back — the removed record still holds it. Ask for the record to be restored instead.'
+                  : 'Adding a second record splits the client’s history, documents and engagements across two files. Open the existing record instead if it is the same organisation.'}
               </p>
               <ul className="mt-2 space-y-1.5">
                 {duplicates.map((duplicate) => (
@@ -607,7 +609,7 @@ function InfoStat({ label, value, tone = 'default' }: { label: string; value: nu
 
 function PageTitle({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: React.ReactNode }) { return <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end"><div><div className="eyebrow mb-2">{eyebrow}</div><h1 className="text-[28px] font-semibold tracking-[-0.045em]">{title}</h1><p className="mt-2 text-sm text-slate-500">{description}</p></div>{action}</div>; }
 
-function EngagementsView({ data, refresh }: { data: DemoSnapshot; refresh: (snapshot: DemoSnapshot) => void }) {
+function EngagementsView({ data, refresh, onNavigate }: { data: DemoSnapshot; refresh: (snapshot: DemoSnapshot) => void; onNavigate: (view: View) => void }) {
   const [selectedId, setSelectedId] = useState<string>('');
   const [creating, setCreating] = useState(false);
   const [handovers, setHandovers] = useState<HandoverNote[]>([]);
@@ -642,7 +644,29 @@ function EngagementsView({ data, refresh }: { data: DemoSnapshot; refresh: (snap
         action={<button type="button" onClick={() => setCreating(true)} className="flex items-center gap-2 rounded-md bg-navy px-3.5 py-2.5 text-xs font-semibold text-white transition hover:bg-navy-deep"><Plus size={14} /> New engagement</button>}
       />
 
-      {creating && (
+      {/* An engagement belongs to a client (client_id is NOT NULL), so with an
+          empty register this form can never be submitted. It used to open
+          anyway: an empty client dropdown, every field fillable, and a disabled
+          button with no explanation. Say what is missing and offer the fix. */}
+      {creating && !data.clients.length && (
+        <div className="panel border-amber-300 bg-amber-50/60 p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <SectionHeader eyebrow="New record" title="An engagement needs a client first" />
+              <p className="mt-2 max-w-xl text-xs leading-5 text-amber-900">
+                Every engagement belongs to a client record — it is what the client&apos;s file, documents and progress hang from.
+                There are no live clients right now, so there is nothing to open an engagement against.
+                Add the client in <strong>Clients</strong>, then come back here.
+              </p>
+            </div>
+            <button type="button" onClick={() => setCreating(false)} className="text-xs text-slate-500 hover:text-navy">Close</button>
+          </div>
+          <button type="button" onClick={() => onNavigate('clients')} className="mt-4 flex items-center gap-2 rounded-md bg-navy px-3.5 py-2.5 text-xs font-semibold text-white transition hover:bg-navy-deep">
+            <Plus size={14} /> Go to Clients
+          </button>
+        </div>
+      )}
+      {creating && data.clients.length > 0 && (
         <CreateEngagementForm
           data={data}
           refresh={refresh}
@@ -654,7 +678,9 @@ function EngagementsView({ data, refresh }: { data: DemoSnapshot; refresh: (snap
       {!data.engagements.length ? (
         <EmptyState
           title="No engagements yet"
-          detail="An engagement is a job for a client. Open one here once the client record exists — its progress is what the client sees as completion."
+          detail={data.clients.length
+            ? 'An engagement is a job for a client. Open one here — its progress is what the client sees as completion.'
+            : 'An engagement is a job for a client, and there are no live clients in the register right now. Add a client first, then open the engagement against it.'}
         />
       ) : (
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[0.85fr_1.15fr]">
@@ -1127,7 +1153,7 @@ export default function WorkspaceApp({ initialView = 'dashboard' }: { initialVie
   if (staffDay.state === 'blocked') return <SessionBlocked error={staffDay.error ?? 'Your session could not be opened.'} onSignOut={() => void endSession()} />;
   if (staffDay.state !== 'ready') return <ArrivalGate session={session} busy={false} error={staffDay.error} onArrive={() => void arrival()} />;
 
-  const canAccess = (item: (typeof navItems)[number]) => session.isAdmin || !item.permission || session.permissions.includes(item.permission); const renderView = () => { const requested = navItems.find((item) => item.id === view); if (requested && !canAccess(requested)) return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; switch (view) { case 'selfservice': return <div className="space-y-5"><EmployeeSelfService /><DesktopAlertsCard /></div>; case 'clients': return <ClientsView data={data.snapshot} onNavigate={navigate} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'engagements': return <EngagementsView data={data.snapshot} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'tasks': return <div className="space-y-5"><PageTitle eyebrow="Delivery" title="Tasks" description="Everything assigned to you, and everything you are accountable for across the firm." /><TaskBoard me={{ id: session.staffId ?? session.account, name: session.name }} canAssign={session.isAdmin || session.permissions.includes('assign_tasks') || session.permissions.includes('manage_tasks')} canDeleteAny={session.isAdmin || session.permissions.includes('delete_team_tasks')} onChanged={() => void loadData()} /></div>; case 'staff': return <StaffView data={data.snapshot} />; case 'quotations': return <QuotationsView data={data.snapshot} />; case 'assistant': return <AssistantPanel clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} counts={{ engagements: data.snapshot.engagements.length, tasks: data.snapshot.tasks.length, activities: data.snapshot.activities.length }} />; case 'agent': return <div className="space-y-5"><PageTitle eyebrow="Automation" title="Register agent" description="File clients and suppliers by conversation. It works out whether BKM services or pays them, and can find broken records." /><ClientAgent onChanged={() => void loadData()} /></div>;
+  const canAccess = (item: (typeof navItems)[number]) => session.isAdmin || !item.permission || session.permissions.includes(item.permission); const renderView = () => { const requested = navItems.find((item) => item.id === view); if (requested && !canAccess(requested)) return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; switch (view) { case 'selfservice': return <div className="space-y-5"><EmployeeSelfService /><DesktopAlertsCard /></div>; case 'clients': return <ClientsView data={data.snapshot} onNavigate={navigate} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'engagements': return <EngagementsView data={data.snapshot} onNavigate={navigate} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'tasks': return <div className="space-y-5"><PageTitle eyebrow="Delivery" title="Tasks" description="Everything assigned to you, and everything you are accountable for across the firm." /><TaskBoard me={{ id: session.staffId ?? session.account, name: session.name }} canAssign={session.isAdmin || session.permissions.includes('assign_tasks') || session.permissions.includes('manage_tasks')} canDeleteAny={session.isAdmin || session.permissions.includes('delete_team_tasks')} onChanged={() => void loadData()} /></div>; case 'staff': return <StaffView data={data.snapshot} />; case 'quotations': return <QuotationsView data={data.snapshot} />; case 'assistant': return <AssistantPanel clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} counts={{ engagements: data.snapshot.engagements.length, tasks: data.snapshot.tasks.length, activities: data.snapshot.activities.length }} />; case 'agent': return <div className="space-y-5"><PageTitle eyebrow="Automation" title="Register agent" description="File clients and suppliers by conversation. It works out whether BKM services or pays them, and can find broken records." /><ClientAgent onChanged={() => void loadData()} /></div>;
       case 'documents': return <div className="space-y-5"><PageTitle eyebrow="Evidence" title="Documents" description="Every upload in the register, including files that were never attached to a client record." /><DocumentLibrary clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} isAdmin={session.isAdmin} /></div>;
       case 'mail': return <MailWorkspace />;
       case 'messages': return <MessagesView session={session} />; default: return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; } };

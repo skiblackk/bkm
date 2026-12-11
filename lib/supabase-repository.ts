@@ -1171,8 +1171,19 @@ export async function findDuplicateClients(name: string, contactEmail = '') {
   const wanted = normaliseClientName(name);
   if (!wanted) return [];
   // A client's people live in client_contacts, not on the record itself.
+  /* Removed clients are still clients.
+   *
+   * This read only live rows, so once a record was removed the guard went
+   * blind to it: re-typing "China Yuanda Real Estate Ltd" after the register
+   * was cleared reported no duplicates at all and cheerfully created an
+   * eighth copy of a firm already sitting seven times in the deleted rows.
+   * A removed record is exactly the one you most need to be told about —
+   * the right move is to restore it, not to type it in again.
+   *
+   * Both sets are read now; removed matches are marked so the screen can say
+   * which it is. */
   const [{ data, error }, { data: contacts }] = await Promise.all([
-    client.from('clients').select('id, name, status, created_at').is('deleted_at', null),
+    client.from('clients').select('id, name, status, created_at, deleted_at').limit(2000),
     client.from('client_contacts').select('client_id, email'),
   ]);
   if (error) throw new Error(error.message);
@@ -1217,14 +1228,18 @@ export async function findDuplicateClients(name: string, contactEmail = '') {
           score = 40;
         }
       }
+      const removedAt = row.deleted_at ? String(row.deleted_at) : '';
       return {
         id,
         name: String(row.name ?? ''),
         status: String(row.status ?? ''),
         contactEmail: theirEmails[0] ?? '',
         createdAt: String(row.created_at ?? ''),
-        reason,
-        score,
+        removedAt,
+        /* A removed match outranks a live one at equal similarity: it is the
+         * case where adding a new record does the most damage. */
+        reason: removedAt && reason ? `${reason} — this record was removed on ${removedAt.slice(0, 10)}; restore it instead of adding it again` : reason,
+        score: removedAt && score > 0 ? Math.min(100, score + 1) : score,
       };
     })
     .filter((row) => row.score > 0)
