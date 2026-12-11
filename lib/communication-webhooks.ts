@@ -1,6 +1,6 @@
 import type { InternalMessage } from './types';
 
-export type CommunicationChannel = 'gmail' | 'sms' | 'whatsapp';
+export type CommunicationChannel = 'gmail' | 'sms';
 export type CommunicationAlert = InternalMessage & { channel: CommunicationChannel; externalId?: string; subject?: string; phone?: string };
 
 let alerts: CommunicationAlert[] = [];
@@ -9,7 +9,6 @@ export function getWebhookStatus() {
   return [
     { channel: 'gmail' as const, label: 'Gmail', mode: 'Google Workspace webhook / Pub/Sub', configured: Boolean(process.env.BKM_GMAIL_WEBHOOK_SECRET), endpoint: '/api/webhooks/communications?channel=gmail' },
     { channel: 'sms' as const, label: 'SMS', mode: 'Provider webhook', configured: Boolean(process.env.BKM_SMS_WEBHOOK_SECRET), endpoint: '/api/webhooks/communications?channel=sms' },
-    { channel: 'whatsapp' as const, label: 'WhatsApp', mode: 'Respond.io webhook', configured: Boolean(process.env.BKM_WHATSAPP_WEBHOOK_SECRET), endpoint: '/api/webhooks/communications?channel=whatsapp' },
   ];
 }
 

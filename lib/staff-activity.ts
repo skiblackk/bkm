@@ -82,14 +82,21 @@ export const IDLE_LOCK_MS = 5 * 60 * 1000;
 /**
  * How long a tab may go without a heartbeat and still be treated as present.
  *
- * The heartbeat is what nudges `last_seen_at`. It used to be compared against the
- * same two minutes as the idle policy, so a tab that was slow to check in — a
- * background tab throttled by the browser, a laptop that slept through two
- * beats — came back locked even though the person had never left. The grace
- * window is deliberately wider than the heartbeat interval so a single missed
- * beat is not mistaken for absence.
+ * This is what `requiresUnlock` measures, and it is the number that governs
+ * whether an *active* person is thrown out — as distinct from `IDLE_LOCK_MS`,
+ * which governs whether a person who has actually stopped working is locked.
+ *
+ * It used to be two minutes, and two minutes is shorter than the time it takes
+ * to read a long record. A browser throttles timers in a background tab, a
+ * laptop sleeps, a page sits behind a PDF — any of those and the server decided
+ * the session was abandoned while the person was still there. The reported
+ * "timeout is not five minutes" was this clock, not the idle clock: the idle
+ * timer was already five minutes, and this one fired first.
+ *
+ * Now the two agree. Silence for five minutes is absence; anything shorter is
+ * a slow tab.
  */
-export const HEARTBEAT_GRACE_MS = 90 * 1000;
+export const HEARTBEAT_GRACE_MS = 5 * 60 * 1000;
 
 function mapSession(row: Record<string, unknown> | null): StaffSessionRow | null {
   // The RPC returns an empty composite when no row was updated; that is "no
@@ -121,8 +128,19 @@ function mapSession(row: Record<string, unknown> | null): StaffSessionRow | null
      * heartbeat was locked by the server while the browser still had the person
      * typing. That is the "spam" in the report: not a lock that fires too often
      * on idle, but a lock that fires on people who are not idle. */
+    /* Two separate questions, and they must both mean five minutes.
+     *
+     *   idle_since set  → the browser told us the person stopped working, on its
+     *                     own five-minute timer, with a gesture resetting it.
+     *   silent too long → nobody told us anything, so we infer it: five minutes
+     *                     without a heartbeat is abandonment.
+     *
+     * The old code mixed the two into `Math.max(IDLE_LOCK_MS, GRACE + 30s)`,
+     * which looked careful and behaved badly — it locked on the shorter of the
+     * two clocks whenever the heartbeat was the one that dropped. They are
+     * independent now, and both are five minutes. */
     requiresUnlock: !signedOut
-      && (Boolean(row.idle_since) || Date.parse(lastSeen) < Date.now() - Math.max(IDLE_LOCK_MS, HEARTBEAT_GRACE_MS + 30_000)),
+      && (Boolean(row.idle_since) || Date.parse(lastSeen) < Date.now() - HEARTBEAT_GRACE_MS),
   };
 }
 
@@ -468,65 +486,3 @@ export async function readActivity(input: { actorId?: string | null; limit?: num
 
 /* --------------------------------------------------------------- telephone */
 
-/**
- * Normalise a Kenyan mobile number to the international form WhatsApp expects.
- *
- *   0722 123 456      -> 254722123456
- *   +254 722 123456   -> 254722123456
- *   254-722-123456    -> 254722123456
- *
- * Returns null for anything that is not a plausible mobile number, so a typo is
- * rejected at the point of entry rather than failing silently at broadcast time.
- */
-export function normaliseWhatsAppNumber(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const digits = raw.replace(/[^\d+]/g, '').replace(/^\+/, '');
-  if (!/^\d+$/.test(digits)) return null;
-  let value = digits;
-  if (value.startsWith('254')) {
-    // keep
-  } else if (value.startsWith('0')) {
-    value = `254${value.slice(1)}`;
-  } else if (value.length === 9) {
-    value = `254${value}`;
-  } else {
-    return null;
-  }
-  // Kenyan mobile: 2547XXXXXXXX or 2541XXXXXXXX (Safaricom, Airtel, Telkom, Equitel)
-  if (!/^254(7|1)\d{8}$/.test(value)) return null;
-  return value;
-}
-
-export function whatsappChatLink(phone: string, message: string) {
-  return `https://wa.me/${normaliseWhatsAppNumber(phone) ?? phone}?text=${encodeURIComponent(message)}`;
-}
-
-export type WhatsAppRecipient = { staffId: string; name: string; role: string; phone: string | null; optedOut: boolean };
-
-/** Every active staff member and the number a broadcast would reach them on. */
-export async function listWhatsAppRecipients(): Promise<WhatsAppRecipient[]> {
-  const admin = db();
-  const { data: profiles } = await admin
-    .from('profiles')
-    .select('id, full_name, email, phone, whatsapp_opt_in, active, approval_status, roles(name)')
-    .eq('active', true)
-    .order('full_name');
-  // The same person can hold two sign-in rows (a test fixture beside the real
-  // account); a broadcast must still address one chat, not two.
-  const seen = new Set<string>();
-  return (profiles ?? []).filter((profile) => {
-    const key = String(profile.email ?? profile.id).toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).map((profile) => {
-    const roleRow = Array.isArray(profile.roles) ? profile.roles[0] : profile.roles;
-    return {
-      staffId: String(profile.id),
-      name: String(profile.full_name ?? 'Team member'),
-      role: String((roleRow as { name?: string } | null)?.name ?? 'Team member'),
-      phone: profile.phone ? String(profile.phone) : null,
-      optedOut: profile.whatsapp_opt_in === false,
-    };
-  });
-}

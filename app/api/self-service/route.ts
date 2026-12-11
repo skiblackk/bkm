@@ -4,7 +4,7 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { recordAudit, updateAttendance } from '@/lib/data-access';
 import { notifyLeaveSubmitted, notifyAccessRequested } from '@/lib/leave-notifications';
 import { isPermissionKey } from '@/lib/permission-catalogue';
-import { readActivity, currentStaffSession, normaliseWhatsAppNumber, closeStaffSession } from '@/lib/staff-activity';
+import { readActivity, currentStaffSession, closeStaffSession } from '@/lib/staff-activity';
 
 function db() {
   const admin = createSupabaseAdminClient();
@@ -19,7 +19,7 @@ export async function GET() {
   const [leave, access, profile, effective, staffSession, feed] = await Promise.all([
     admin.from('leave_requests').select('id, leave_type, starts_on, ends_on, reason, status, decided_at, decision_note').eq('user_id', session.account).order('created_at', { ascending: false }).limit(20),
     admin.from('approval_requests').select('id, request_type, resource_type, reason, status, decision_note, created_at, decided_at, decided_by_name').eq('requested_by', session.account).order('created_at', { ascending: false }).limit(20),
-    admin.from('profiles').select('full_name, email, phone, whatsapp_opt_in').eq('id', session.account).maybeSingle(),
+    admin.from('profiles').select('full_name, email').eq('id', session.account).maybeSingle(),
     admin.from('user_permissions').select('permission_key, effect, expires_at').eq('user_id', session.account),
     currentStaffSession(session).catch(() => null),
     readActivity({ actorId: session.account, limit: 25 }).catch(() => []),
@@ -44,8 +44,6 @@ export async function GET() {
     profile: {
       name: profile.data?.full_name ?? session.name,
       email: profile.data?.email ?? session.email ?? '',
-      phone: profile.data?.phone ?? '',
-      whatsappOptIn: profile.data?.whatsapp_opt_in !== false,
     },
     staffSession,
   });
@@ -103,31 +101,6 @@ export async function POST(request: Request) {
       await recordAudit({ actorId: session.account, actorName: session.name, actorRole: session.role, action: 'access_requested', targetType: 'ApprovalRequest', targetId: created.id, detail: `Requested ${permission.replace(/_/g, ' ')} — ${reason}`, severity: 'info' });
       return NextResponse.json({ ok: true, notified });
     }
-    if (input.action === 'save-phone') {
-      // Everyone who may edit their own profile may also record the number the
-      // workspace would reach them on; that is the whole point of the field.
-      if (!session.isAdmin && !hasPermission(session, 'edit_whatsapp_contact') && !hasPermission(session, 'edit_own_profile')) {
-        return NextResponse.json({ error: 'Permission required: edit_whatsapp_contact.' }, { status: 403 });
-      }
-      const raw = String(input.phone ?? '').trim();
-      const normalised = raw ? normaliseWhatsAppNumber(raw) : null;
-      if (raw && !normalised) {
-        return NextResponse.json({ error: 'Enter a Kenyan mobile number, for example 0722 123 456 or +254 722 123 456.' }, { status: 400 });
-      }
-      const optIn = input.whatsappOptIn !== false;
-      const { error } = await admin.from('profiles').update({ phone: normalised, whatsapp_opt_in: optIn }).eq('id', session.account);
-      if (error) return NextResponse.json({ error: error.message }, { status: 400 });
-      await recordAudit({
-        actorId: session.account, actorName: session.name, actorRole: session.role,
-        action: 'update_whatsapp_number', targetType: 'Profile', targetId: session.account,
-        detail: normalised
-          ? `WhatsApp number set to +${normalised}${optIn ? '' : ' (broadcasts declined)'}`
-          : 'WhatsApp number removed',
-        severity: 'change',
-      });
-      return NextResponse.json({ ok: true, phone: normalised ?? '', whatsappOptIn: optIn });
-    }
-
     if (input.action === 'check-out') {
       // Check-out is the end of a person's day: it closes the open session and
       // is written to the activity feed so the administrator sees the person

@@ -2,15 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  CalendarDays, CheckCircle2, ClipboardList, History, KeyRound, Loader2, LogOut, MessageCircle,
-  Plus, Send, ShieldCheck, Smartphone, X,
+  CalendarDays, CheckCircle2, ClipboardList, History, KeyRound, Loader2, LogOut,
+  Plus, Send, ShieldCheck, X,
 } from 'lucide-react';
 import { PERMISSION_CATALOGUE } from '@/lib/permission-catalogue';
 
 interface LeaveRow { id: string; leave_type: string; starts_on: string; ends_on: string; reason: string; status: string; decision_note: string | null }
 interface AccessRow { id: string; request_type: string; resource_type: string; reason: string; status: string; decision_note: string | null; created_at?: string; decided_by_name?: string | null }
 interface FeedRow { id: string; action: string; actionLabel?: string; actorName?: string; detail: string; createdAt: string; severity?: string }
-interface Profile { name: string; email: string; phone: string; whatsappOptIn: boolean }
+interface Profile { name: string; email: string }
 interface SessionRow { signedInAt: string; online: boolean; userName: string }
 
 const CHECKOUT_KEY = 'bkm-checkout-done';
@@ -46,8 +46,6 @@ export default function EmployeeSelfService() {
   const [reason, setReason] = useState('');
   const [permission, setPermission] = useState('');
   const [accessReason, setAccessReason] = useState('');
-  const [phone, setPhone] = useState('');
-  const [optIn, setOptIn] = useState(true);
 
   const [heldKeys, setHeldKeys] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -65,8 +63,6 @@ export default function EmployeeSelfService() {
     setProfile(payload.profile ?? null);
     setHeldKeys(payload.myPermissions ?? []);
     setStaffSession(payload.staffSession ?? null);
-    setPhone(payload.profile?.phone ?? '');
-    setOptIn(payload.profile?.whatsappOptIn !== false);
   }, []);
 
   useEffect(() => { void load().catch(() => setError('Your self-service data could not be loaded.')); }, [load]);
@@ -192,39 +188,6 @@ export default function EmployeeSelfService() {
             );
           })}
           {accessRequests.length === 0 && <div className="text-[11px] text-slate-400">No access requests yet.</div>}
-        </div>
-      </div>
-
-      {/* ---------------------------------------------------------------- */}
-      <div className="flex flex-col rounded-2xl border border-line bg-white p-5 shadow-panel">
-        <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500"><Smartphone size={13} /> WhatsApp contact</div>
-        <h3 className="mt-1 text-base font-semibold tracking-[-0.02em] text-navy">The number you use on WhatsApp</h3>
-        <p className="mt-1 text-[11px] leading-5 text-slate-500">
-          When an administrator broadcasts and you are not in the system, the message can reach you on WhatsApp — but only if this number is the one you actually use on WhatsApp.
-        </p>
-        <div className="mt-3 flex flex-col gap-2">
-          <input
-            className="h-9 rounded-lg border border-line px-2 text-xs"
-            placeholder="0722 123 456"
-            value={phone}
-            inputMode="tel"
-            onChange={(e) => setPhone(e.target.value)}
-          />
-          <label className="flex items-start gap-2 text-[11px] text-slate-600">
-            <input type="checkbox" checked={optIn} onChange={(e) => setOptIn(e.target.checked)} className="mt-0.5 h-3.5 w-3.5" />
-            <span>I am happy to receive workspace broadcasts on this number.</span>
-          </label>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => { void act({ action: 'save-phone', phone, whatsappOptIn: optIn }).then((payload) => { if (payload) { setMessage(payload.phone ? `Saved — broadcasts will reach +${payload.phone}.` : 'Number removed.'); setPhone(String(payload.phone ?? '')); } }); }}
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-navy px-3 text-[11px] font-bold text-white disabled:opacity-40"
-          >
-            <CheckCircle2 size={12} /> Save number
-          </button>
-          {profile?.phone
-            ? <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10px] font-semibold text-emerald-800"><MessageCircle size={11} /> On file: +{profile.phone}{profile.whatsappOptIn ? '' : ' (broadcasts declined)'}</div>
-            : <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold text-amber-800">No number on file yet — you would be skipped in a WhatsApp broadcast.</div>}
         </div>
       </div>
 

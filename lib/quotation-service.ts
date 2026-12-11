@@ -367,7 +367,7 @@ export async function getQuotation(id: string, request?: Request): Promise<Quota
   return all.find((quotation) => quotation.id === id) ?? null;
 }
 
-/** The renderer input for a record, shared by download, email and WhatsApp. */
+/** The renderer input for a record, shared by download and email. */
 export function documentInput(quotation: QuotationRecord, preparedBy: string): QuotationDocumentInput {
   return {
     issuer: ISSUER,
@@ -502,7 +502,7 @@ export async function snapshotRevision(quotation: QuotationRecord, actor: { id: 
 export async function recordShare(input: {
   quotationId: string;
   revision: number;
-  channel: 'email' | 'whatsapp' | 'download' | 'link';
+  channel: 'email' | 'download' | 'link';
   recipient?: string | null;
   subject?: string | null;
   body?: string | null;
@@ -900,7 +900,7 @@ export async function sendQuotationEmail(input: {
   actor: { id: string | null; name: string };
 }) {
   const { provider, from } = emailProvider();
-  const message = input.body?.trim() || quotationMessage(documentInput(input.quotation, input.preparedBy), 'email');
+  const message = input.body?.trim() || quotationMessage(documentInput(input.quotation, input.preparedBy));
   const subject = input.subject?.trim() || `Quotation ${input.quotation.number} — ${input.quotation.service}`;
 
   if (provider === 'console') {
@@ -950,22 +950,6 @@ export async function sendQuotationEmail(input: {
   return { delivered: true, provider, subject, message, id };
 }
 
-/** Normalise a Kenyan number to the international form WhatsApp expects. */
-export function whatsappNumber(raw: string): string {
-  const digits = String(raw ?? '').replace(/[^\d+]/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('+')) return digits.slice(1);
-  if (digits.startsWith('254')) return digits;
-  if (digits.startsWith('0')) return `254${digits.slice(1)}`;
-  if (digits.startsWith('7') || digits.startsWith('1')) return `254${digits}`;
-  return digits;
-}
-
-export function whatsappLink(rawNumber: string, message: string) {
-  const number = whatsappNumber(rawNumber);
-  const text = encodeURIComponent(message);
-  return number ? `https://wa.me/${number}?text=${text}` : `https://wa.me/?text=${text}`;
-}
 
 /** The public, signed-out view of a quotation. Read-only, by token. */
 export async function getPublicQuotation(token: string, options: { markViewed?: boolean } = {}) {

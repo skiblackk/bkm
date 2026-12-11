@@ -69,9 +69,6 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
   const [emailTo, setEmailTo] = useState('');
   const [emailSubject, setEmailSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
-  const [waPhone, setWaPhone] = useState('');
-  const [waMessage, setWaMessage] = useState('');
-  const [waLink, setWaLink] = useState('');
   const [panel, setPanel] = useState<'none' | 'email' | 'decision'>('none');
   const [decidedBy, setDecidedBy] = useState('');
   const [decisionNote, setDecisionNote] = useState('');
@@ -107,9 +104,6 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
     setEmailTo(selected.contactEmail ?? '');
     setEmailSubject(`Quotation ${selected.number} — ${selected.service}`);
     setEmailBody('');
-    setWaPhone(selected.contactPhone ?? '');
-    setWaMessage('');
-    setWaLink('');
     setDecidedBy(selected.contactName ?? '');
     setDecisionNote('');
     setPanel('none');
@@ -311,16 +305,6 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
       setPanel('none');
     } catch (caught) {
       setHandoff({ busy: false, error: caught instanceof Error ? caught.message : 'The mail assistant could not draft the covering email.', result: null });
-    }
-  };
-
-  const startWhatsapp = async () => {
-    if (!selected) return;
-    const payload = await act({ action: 'whatsapp', id: selected.id, phone: waPhone, message: waMessage });
-    if (payload?.whatsapp?.link) {
-      setWaLink(payload.whatsapp.link);
-      const opened = window.open(payload.whatsapp.link, '_blank');
-      if (opened) opened.opener = null;
     }
   };
 
@@ -727,7 +711,7 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
 
               <Section title="Delivery record" eyebrow="Sent to the client">
                 {selected.shares.length === 0 ? (
-                  <p className="text-[11px] leading-5 text-slate-400">Nothing sent yet. Use Email, WhatsApp, the client link or Download above.</p>
+                  <p className="text-[11px] leading-5 text-slate-400">Nothing sent yet. Use Draft in Mail Assistant, the client link, or Download above.</p>
                 ) : (
                   <ul className="space-y-2">
                     {selected.shares.map((share, index) => (

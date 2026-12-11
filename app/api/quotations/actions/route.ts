@@ -7,7 +7,7 @@ import { crossSiteRequest, blocked } from '../guard';
 import {
   createQuotation, updateQuotation, getQuotation, listQuotations, setStatus,
   recordDecision, convertToInvoice, storeQuotationPdf, renderStoredPdf, snapshotRevision,
-  sendQuotationEmail, recordShare, quotationMessage, documentInput, whatsappLink, whatsappNumber,
+  sendQuotationEmail, recordShare, quotationMessage, documentInput,
   expireLapsedQuotations,
 } from '@/lib/quotation-service';
 
@@ -60,12 +60,11 @@ const schema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('create'), ...draftFields }),
   z.object({ action: z.literal('update'), id: z.string().uuid(), ...patchFields }),
   z.object({ action: z.literal('issue'), id: z.string().uuid() }),
-  z.object({ action: z.literal('markSent'), id: z.string().uuid(), channel: z.enum(['email', 'whatsapp', 'download', 'link', 'workspace']).optional() }),
+  z.object({ action: z.literal('markSent'), id: z.string().uuid(), channel: z.enum(['email', 'download', 'link', 'workspace']).optional() }),
   z.object({ action: z.literal('markViewed'), id: z.string().uuid() }),
   z.object({ action: z.literal('decide'), id: z.string().uuid(), decision: z.enum(['Accepted', 'Rejected']), decidedBy: z.string().trim().max(160).optional(), note: z.string().trim().max(1000).optional(), convert: z.boolean().optional() }),
   z.object({ action: z.literal('convert'), id: z.string().uuid() }),
   z.object({ action: z.literal('expireCheck') }),
-  z.object({ action: z.literal('whatsapp'), id: z.string().uuid(), phone: z.string().trim().optional(), message: z.string().trim().max(2000).optional() }),
   z.object({ action: z.literal('email'), id: z.string().uuid(), to: z.string().trim().email('Enter a valid client email address.'), subject: z.string().trim().max(200).optional(), body: z.string().trim().max(4000).optional() }),
 ]);
 
@@ -78,7 +77,6 @@ const PERMISSION: Record<string, string> = {
   expireCheck: 'issue_quotations',
   decide: 'record_quotation_decisions',
   convert: 'convert_quotations',
-  whatsapp: 'share_quotations',
   email: 'share_quotations',
 };
 
@@ -182,22 +180,6 @@ export async function POST(request: Request) {
     if (input.action === 'expireCheck') {
       const expired = await expireLapsedQuotations(actor);
       return NextResponse.json({ expired, quotations: await listQuotations(request), message: expired.length ? `${expired.length} quotation${expired.length === 1 ? '' : 's'} expired.` : 'No quotations have lapsed.' });
-    }
-
-    if (input.action === 'whatsapp') {
-      const quotation = await getQuotation(input.id, request);
-      if (!quotation) return NextResponse.json({ error: 'Quotation not found.' }, { status: 404 });
-      if (quotation.status === 'Draft') {
-        return NextResponse.json({ error: 'Issue the quotation before sending it to the client.' }, { status: 409 });
-      }
-      const message = input.message?.trim() || quotationMessage(documentInput(quotation, session.name), 'whatsapp');
-      const phone = input.phone?.trim() || quotation.contactPhone;
-      const link = whatsappLink(phone, message);
-      await recordShare({
-        quotationId: quotation.id, revision: quotation.revision, channel: 'whatsapp',
-        recipient: phone || null, subject: quotation.number, body: message, reference: null, actor,
-      });
-      return payload(request, input.id, 'WhatsApp message prepared with the client number and text.', { whatsapp: { link, message, phone: whatsappNumber(phone), pdfUrl: `/api/quotations/pdf?id=${quotation.id}` } });
     }
 
     if (input.action === 'email') {

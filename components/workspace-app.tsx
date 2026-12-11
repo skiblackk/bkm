@@ -42,7 +42,7 @@ import {
   Users,
 } from 'lucide-react';
 import { ArrivalGate, CheckOutDialog, SessionBlocked, useStaffSession } from './staff-session';
-import { IdleLock, useIdleLock } from './idle-lock';
+import { IdleLock, IdleWarning, useIdleLock } from './idle-lock';
 import DesktopAlertsCard from './desktop-alerts-card';
 import { useEffect, useMemo, useState } from 'react';
 import { getMetrics } from '@/lib/repository-metrics';
@@ -1080,7 +1080,7 @@ export default function WorkspaceApp({ initialView = 'dashboard' }: { initialVie
   };
   // Signing out is the last step of checking out, never a way around it.
   const staffDay = useStaffSession(Boolean(session));
-  // Two minutes of stillness locks the screen; the working day stays open.
+  // Five minutes of stillness locks the screen; the working day stays open.
   // The lock is reported to the server when it happens, and the server's own
   // verdict is read back on load — so a refresh, a new tab or a restarted
   // browser lands on the lock screen rather than the workspace.
@@ -1131,7 +1131,7 @@ export default function WorkspaceApp({ initialView = 'dashboard' }: { initialVie
       case 'documents': return <div className="space-y-5"><PageTitle eyebrow="Evidence" title="Documents" description="Every upload in the register, including files that were never attached to a client record." /><DocumentLibrary clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} isAdmin={session.isAdmin} /></div>;
       case 'mail': return <MailWorkspace />;
       case 'messages': return <MessagesView session={session} />; default: return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; } };
-  return <div className="min-h-screen bg-canvas">{idle.locked && session && <IdleLock session={session} onUnlock={async (password) => { await staffDay.unlock(password); idle.unlock(); }} onSignOut={() => void endSession()} />}<CheckOutDialog open={checkOutOpen} session={staffDay.record} busy={checkOutBusy} error={checkOutError} onCancel={() => setCheckOutOpen(false)} onConfirm={(note) => { setCheckOutOpen(false); void closeAndSignOut(note).then(() => undefined); }} />{greeting && <WelcomeBack name={greeting.name} onDone={() => setGreeting(null)} />}<BroadcastBubble />{session?.isAdmin && <AttendanceAlertToasts />}<div className={`fixed inset-0 z-30 bg-navy/40 transition md:hidden ${sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={() => setSidebarOpen(false)} /><aside className={`fixed inset-y-0 left-0 z-40 flex w-[268px] max-w-[86vw] flex-col bg-navy text-white shadow-deep transition-transform md:w-[260px] md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}><div className="flex h-[86px] items-center border-b border-white/10 bg-white px-5"><img src="/brand/bkm-logo.png" alt="BKM Audit Tax Advisory" className="h-auto w-[150px]" /><button onClick={() => setSidebarOpen(false)} className="ml-auto text-slate-400 md:hidden"><X size={18} /></button></div>{/* This read "Internal control room" in navy text on a dark navy sidebar: a
+  return <div className="min-h-screen bg-canvas">{idle.warning && <IdleWarning />}{idle.locked && session && <IdleLock session={session} onUnlock={async (password) => { await staffDay.unlock(password); idle.unlock(); }} onSignOut={() => void endSession()} />}<CheckOutDialog open={checkOutOpen} session={staffDay.record} busy={checkOutBusy} error={checkOutError} onCancel={() => setCheckOutOpen(false)} onConfirm={(note) => { setCheckOutOpen(false); void closeAndSignOut(note).then(() => undefined); }} />{greeting && <WelcomeBack name={greeting.name} onDone={() => setGreeting(null)} />}<BroadcastBubble />{session?.isAdmin && <AttendanceAlertToasts />}<div className={`fixed inset-0 z-30 bg-navy/40 transition md:hidden ${sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={() => setSidebarOpen(false)} /><aside className={`fixed inset-y-0 left-0 z-40 flex w-[268px] max-w-[86vw] flex-col bg-navy text-white shadow-deep transition-transform md:w-[260px] md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}><div className="flex h-[86px] items-center border-b border-white/10 bg-white px-5"><img src="/brand/bkm-logo.png" alt="BKM Audit Tax Advisory" className="h-auto w-[150px]" /><button onClick={() => setSidebarOpen(false)} className="ml-auto text-slate-400 md:hidden"><X size={18} /></button></div>{/* This read "Internal control room" in navy text on a dark navy sidebar: a
             white-ish box with nothing legible in it. It is the one line that tells you
             what this whole rail is, so it is worth being readable. */}
         <div className="mx-4 mt-5 rounded-md border border-gold/25 bg-white/[0.04] px-3 py-2">

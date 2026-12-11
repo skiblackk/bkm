@@ -213,17 +213,34 @@ export function useStaffSession(active: boolean) {
   }, [active, open, refresh]);
 
   useEffect(() => {
-    // The presence ping belongs to the open session. Someone who is checked in
-    // and working from a second tab after closing the first is still present,
-    // so the day record is enough to keep the heartbeat honest.
-    if (!active || state !== 'ready' || !record || paused) return;
-    // A locked screen is not presence. Pinging through the lock would keep
-    // last_seen_at fresh and the server would conclude the person is at their
-    // desk — which is exactly the state the lock exists to say is not true.
+    /* Presence follows the signed-in person, not the screen.
+     *
+     * This used to stop unless the workspace itself was on screen and ready.
+     * The admin console is a different page with a different shell, so the
+     * moment an administrator went into `/admin` this heartbeat stopped — and
+     * the server, hearing nothing, concluded after two minutes that the browser
+     * had gone away. Reading an audit trail for two minutes therefore counted
+     * as being absent.
+     *
+     * The condition is now "somebody is signed in and not deliberately idle",
+     * which is what presence actually means. The day record is not required: an
+     * administrator who came straight to the console has a session but no open
+     * workday, and they are still sitting in front of the screen.
+     *
+     * A locked screen is still not presence — pinging through the lock would
+     * assert the opposite of what the lock says — so `paused` continues to
+     * silence it. */
+    if (!active || paused) return;
+    if (serverLocked) return;
+    const signedIn = state === 'ready' || Boolean(record) || Boolean(today?.checkIn);
+    if (!signedIn) return;
     const tick = () => { void call('ping').catch(() => undefined); };
+    // Beat once straight away: a tab that has just been opened, or one that has
+    // been asleep in the background, must not wait a full minute to be counted.
+    tick();
     heartbeat.current = setInterval(tick, 60_000);
     return () => { if (heartbeat.current) clearInterval(heartbeat.current); };
-  }, [active, state, paused, record]);
+  }, [active, state, paused, record, today?.checkIn, serverLocked, call]);
 
   return { state, record, today, error, open, refresh, checkOut, setState, serverLocked, lock, unlock, pause: setPaused };
 }

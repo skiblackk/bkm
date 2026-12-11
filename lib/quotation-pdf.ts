@@ -367,25 +367,11 @@ export function renderQuotationPdf(input: QuotationDocumentInput): Promise<Buffe
   });
 }
 
-/** Plain-text body used by the email and WhatsApp deliveries. */
-export function quotationMessage(input: QuotationDocumentInput, channel: 'email' | 'whatsapp') {
+/** Plain-text body used by the email delivery. */
+export function quotationMessage(input: QuotationDocumentInput) {
   const q = input.quotation;
   const total = money(q.currency, q.total);
-  if (channel === 'whatsapp') {
-    return [
-      `Hello ${input.client.contactName || input.client.company},`,
-      '',
-      `Quotation *${q.number}* from ${input.issuer.name} is ready for your review.`,
-      '',
-      `Service: ${q.service}`,
-      `Total: *${total}*`,
-      `Valid until: ${q.validUntil}`,
-      '',
-      'I have attached the PDF with the full breakdown, payment terms and acceptance instructions. Reply here with any questions.',
-      '',
-      input.quotation.preparedBy ? `— ${input.quotation.preparedBy}, ${input.issuer.name}` : input.issuer.name,
-    ].join('\n');
-  }
+
   return [
     `Dear ${input.client.contactName || input.client.company},`,
     '',

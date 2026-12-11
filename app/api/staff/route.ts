@@ -3,8 +3,7 @@ import { getDemoSession, hasPermission } from '@/lib/auth';
 import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
 import {
   openWorkingDay, pingStaffSession, closeStaffSession, closeWorkingDay, currentStaffSession, sessionLockState, currentDay, markSessionLocked,
-  listStaffSessions, readActivity, listWhatsAppRecipients, normaliseWhatsAppNumber,
-  whatsappChatLink,
+  listStaffSessions, readActivity,
 } from '@/lib/staff-activity';
 import { recordAudit } from '@/lib/data-access';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
@@ -18,7 +17,7 @@ export const dynamic = 'force-dynamic';
  * GET  — who is on duty today plus the activity feed. A staff member sees their
  *        own rows; an administrator or anyone holding view_staff_activity sees
  *        everybody's.
- * POST — open / ping / close a session, and prepare a WhatsApp broadcast.
+ * POST — open / ping / close a session, and record a deliberate lock.
  */
 export async function GET(request: Request) {
   if (!hasSupabaseConfiguration) return NextResponse.json({ error: 'The production repository is not configured.' }, { status: 503 });
@@ -43,17 +42,12 @@ export async function GET(request: Request) {
   //
   // `currentDay` and `lockedAt` are independent of the session fetch, so they
   // are issued together rather than one after the other.
-  const recipientsPromise = canSeeTeam && hasPermission(session, 'broadcast_whatsapp')
-    ? listWhatsAppRecipients().catch(() => [] as Awaited<ReturnType<typeof listWhatsAppRecipients>>)
-    : Promise.resolve([] as Awaited<ReturnType<typeof listWhatsAppRecipients>>);
-
-  const [activity, sessions, current, lockedAt, today, recipients] = await Promise.all([
+  const [activity, sessions, current, lockedAt, today] = await Promise.all([
     readActivity(scope === 'team' && canSeeTeam ? { limit: 60 } : { actorId: session.account, limit: 30 }).catch(() => []),
     canSeeTeam ? listStaffSessions().catch(() => ({ sessions: [], summary: { onDuty: 0, online: 0, signedOutToday: 0 } })) : Promise.resolve(null),
     currentStaffSession(session).catch(() => null),
     sessionLockState(session).catch(() => null),
     currentDay(session).catch(() => null),
-    recipientsPromise,
   ]);
 
   return NextResponse.json({
@@ -67,7 +61,8 @@ export async function GET(request: Request) {
     staffSession: current,
     today,
     sessions,
-    recipients,
+    // `recipients` is gone: it existed only to feed the WhatsApp broadcast,
+    // which has been removed. Nothing else read it.
   });
 }
 
@@ -156,90 +151,6 @@ export async function POST(request: Request) {
         severity: 'security',
       });
       return NextResponse.json({ staffSession: closed });
-    }
-
-    if (action === 'broadcast-whatsapp') {
-      if (!session.isAdmin && !hasPermission(session, 'broadcast_whatsapp')) {
-        return NextResponse.json({ error: 'Permission required: broadcast_whatsapp.' }, { status: 403 });
-      }
-      const message = String(body?.message ?? '').trim();
-      if (!message) return NextResponse.json({ error: 'Write the message first.' }, { status: 400 });
-      if (message.length > 900) return NextResponse.json({ error: 'Keep the broadcast under 900 characters so it fits one WhatsApp message.' }, { status: 400 });
-
-      const senderNumber = normaliseWhatsAppNumber(body?.senderNumber ? String(body.senderNumber) : null);
-      const admin = createSupabaseAdminClient();
-      if (!admin) return NextResponse.json({ error: 'Supabase is not configured.' }, { status: 503 });
-
-      const everyone = await listWhatsAppRecipients();
-      const requested = Array.isArray(body?.staffIds) ? (body.staffIds as string[]) : null;
-      const audience = requested && requested.length ? everyone.filter((person) => requested.includes(person.staffId)) : everyone;
-      const reachable = audience.filter((person) => person.phone && !person.optedOut);
-
-      const { data: created, error } = await admin.from('whatsapp_broadcasts').insert({
-        sent_by: /^[0-9a-f-]{36}$/i.test(session.account) ? session.account : null,
-        sent_by_name: session.name,
-        sender_number: senderNumber,
-        body: message,
-        audience: requested && requested.length ? 'selected_staff' : 'all_staff',
-        recipient_count: reachable.length,
-        recipient_ids: reachable.map((person) => person.staffId),
-      }).select('*').single();
-      if (error) return NextResponse.json({ error: error.message }, { status: 400 });
-
-      if (reachable.length) {
-        await admin.from('whatsapp_broadcast_recipients').insert(reachable.map((person) => ({
-          broadcast_id: created.id,
-          staff_id: person.staffId,
-          staff_name: person.name,
-          phone: person.phone as string,
-        })));
-      }
-
-      await recordAudit({
-        actorId: session.account, actorName: session.name, actorRole: session.role,
-        action: 'broadcast_whatsapp', targetType: 'WhatsAppBroadcast', targetId: String(created.id),
-        detail: `WhatsApp broadcast prepared for ${reachable.length} staff member${reachable.length === 1 ? '' : 's'}`,
-        severity: 'info',
-      });
-
-      // The links are returned one per person so the browser can walk them. A
-      // personal WhatsApp number can only be the sender when the message is
-      // sent from that phone — the server cannot send on a user's behalf.
-      return NextResponse.json({
-        broadcast: {
-          id: String(created.id),
-          body: message,
-          senderNumber,
-          recipients: reachable.map((person) => ({
-            staffId: person.staffId,
-            name: person.name,
-            role: person.role,
-            phone: person.phone,
-            link: whatsappChatLink(person.phone as string, message),
-          })),
-        },
-        skipped: audience
-          .filter((person) => !person.phone || person.optedOut)
-          .map((person) => ({ name: person.name, reason: person.phone ? 'declined broadcasts' : 'no WhatsApp number on file' })),
-      });
-    }
-
-    if (action === 'mark-broadcast-reached') {
-      if (!session.isAdmin && !hasPermission(session, 'broadcast_whatsapp')) {
-        return NextResponse.json({ error: 'Permission required: broadcast_whatsapp.' }, { status: 403 });
-      }
-      const broadcastId = String(body?.broadcastId ?? '');
-      const staffId = String(body?.staffId ?? '');
-      const admin = createSupabaseAdminClient();
-      if (!admin) return NextResponse.json({ error: 'Supabase is not configured.' }, { status: 503 });
-      await admin.from('whatsapp_broadcast_recipients')
-        .update({ reached_at: new Date().toISOString() })
-        .eq('broadcast_id', broadcastId).eq('staff_id', staffId);
-      const { count } = await admin.from('whatsapp_broadcast_recipients')
-        .select('id', { count: 'exact', head: true })
-        .eq('broadcast_id', broadcastId).not('reached_at', 'is', null);
-      await admin.from('whatsapp_broadcasts').update({ delivered_count: count ?? 0 }).eq('id', broadcastId);
-      return NextResponse.json({ reached: count ?? 0 });
     }
 
     return NextResponse.json({ error: 'That action is not recognised.' }, { status: 400 });

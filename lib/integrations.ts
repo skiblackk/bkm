@@ -37,12 +37,6 @@ export type IntegrationStatus = {
     label: string;
     detail: string;
     gmailChannelConfigured: boolean;
-    whatsappChannels: number;
-    smsChannels: number;
-  };
-  direct: {
-    whatsapp: { connected: boolean; label: string };
-    sms: { connected: boolean; label: string };
   };
 };
 
@@ -95,12 +89,6 @@ export function getIntegrationStatus(
         ? `Inbound company messages are relayed through Respond.io. This is a relay, not a mailbox connection — it gives no employee access to their own mail. ${respondIo.bridgeMessage}`.trim()
         : 'No inbound relay is configured.',
       gmailChannelConfigured: respondIo.gmailChannelConfigured,
-      whatsappChannels: 0,
-      smsChannels: 0,
-    },
-    direct: {
-      whatsapp: { connected: false, label: 'Direct Meta connection not configured' },
-      sms: { connected: false, label: 'Direct SMS provider not configured' },
     },
   };
 }
