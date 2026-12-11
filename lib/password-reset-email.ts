@@ -2,13 +2,27 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { sendMessage } from '@/lib/mail/gmail';
 import { emailShell, sendEmail } from '@/lib/email';
+import { sendViaSmtp, smtpConfigured, smtpDescription } from '@/lib/mail/smtp';
 
 /**
  * Deliver a reset link.
  *
  * In order of preference:
  *
- *  1. A connected Gmail mailbox. `gmail.modify` already implies `gmail.send`,
+ *  0. The firm's own mailbox over SMTP, when configured. This is the only route
+ *     that can put an address the firm actually owns in the From header — a
+ *     reset link from hello@agentsplus.online, authenticated against that
+ *     mailbox, instead of a personal Gmail address wearing a firm's name. It is
+ *     tried first for exactly that reason.
+ *
+ *  1. A connected Gmail mailbox — but only when the operator has not said
+ *     otherwise. If BKM_MAIL_REQUIRE_OWN_DOMAIN is set, a reset will NOT go out
+ *     from a personal Gmail address at all: sending the firm's reset link from
+ *     somebody's Gmail is precisely what this change exists to stop, and a
+ *     silent fallback would quietly undo it while the configuration looked
+ *     correct.
+ *
+ *  1b. A connected Gmail mailbox in the ordinary case. `gmail.modify` already implies `gmail.send`,
  *     the accounts are the firm's real correspondents so delivery is normal,
  *     and there is no per-hour ceiling worth worrying about. This is the path
  *     that actually works for a firm of thirteen.
@@ -61,6 +75,47 @@ export async function sendResetLinkEmail(input: {
     resetSenderName(),
   ].join('\n');
 
+  /* 0. The firm's own address over SMTP.
+   *
+   * Tried first and, when it succeeds, nothing else runs: a reset that appears
+   * to come from a real firm address is worth more than any of the fallbacks,
+   * and sending it twice would be worse than either. A failure here falls
+   * through rather than stopping, because a misconfigured SMTP password should
+   * not be the reason somebody cannot get back into their account. */
+  if (smtpConfigured()) {
+    /* Its own variable, deliberately. BKM_MAIL_FROM_EMAIL cannot serve both
+     * transports: SMTP may put any address the firm owns in the From header,
+     * while Gmail may only ever use the account's own address. One shared
+     * variable would mean configuring SMTP silently breaks Gmail. */
+    const fromAddress = process.env.BKM_SMTP_FROM || process.env.BKM_SMTP_USER || '';
+    if (!fromAddress) {
+      console.error('[password-reset] smtp is configured but BKM_MAIL_FROM_EMAIL is not set; falling through');
+    } else {
+      const smtp = await sendViaSmtp({
+        from: { name: resetSenderName(), address: fromAddress },
+        to: input.to,
+        subject,
+        text,
+        html: emailShell({ title: subject, body: text.replace(/\n/g, ' ') }),
+      });
+      if (smtp.ok) return { ok: true, via: `smtp:${fromAddress}` };
+      console.error(`[password-reset] smtp send failed (${smtpDescription()}):`, smtp.error);
+    }
+  }
+
+  /* If the firm's own address is required, stop here rather than fall back.
+   * The caller is told plainly, so the person who asked for a reset is not left
+   * waiting for a mail that was never sent. */
+  const requireOwnDomain = String(process.env.BKM_MAIL_REQUIRE_OWN_DOMAIN ?? '').toLowerCase() === 'true';
+  if (requireOwnDomain) {
+    console.error('[password-reset] no firm-domain channel available; refusing to fall back to a personal mailbox');
+    return {
+      ok: false,
+      via: 'none',
+      reason: 'Password resets are set to send only from the firm address, and that channel is not configured.',
+    };
+  }
+
   /* 1. The firm's own mailbox.
    *
    * Prefer a mailbox that is NOT the recipient's own account. Gmail is
@@ -88,7 +143,10 @@ export async function sendResetLinkEmail(input: {
           await sendMessage({
             provider: 'google',
             accessToken: token.accessToken,
-            from: { name: resetSenderName(), address: process.env.BKM_MAIL_FROM_EMAIL || String(connection.email_address) },
+            /* Always the account's own address. Gmail will not send as an
+             * address it has not verified, so offering it one produces a
+             * refusal or a rewrite — both worse than an honest address. */
+            from: { name: resetSenderName(), address: String(connection.email_address) },
             message: {
               to: [input.to],
               subject,
