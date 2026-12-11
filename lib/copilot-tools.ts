@@ -83,9 +83,18 @@ export function parseWorkingDays(raw: unknown): number[] {
 
 const DAY_LABEL = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-/** "08:15:00" → 29700 seconds. Null when the value is not a time. */
+/**
+ * "08:15:00" → 29700 seconds. Null when the value holds no time at all.
+ *
+ * Accepts the time wherever it sits in the string, because the same column
+ * arrives in two shapes: attendance_records.check_in is a bare `time`
+ * ("14:56:42.188"), while other rows hand back a full ISO timestamp
+ * ("2026-12-08T14:56:42.188+00:00"). The previous version was anchored to the
+ * start of the string, so a timestamp matched nothing and returned null — and
+ * a null in the lateness test is indistinguishable from "not late".
+ */
 function timeToSeconds(value: string | null | undefined): number | null {
-  const match = String(value ?? '').match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  const match = String(value ?? '').match(/(?:^|[T ])(\d{1,2}):(\d{2})(?::(\d{2}))?/);
   if (!match) return null;
   return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3] ?? 0);
 }
@@ -160,10 +169,19 @@ async function attendanceFindings(from: string, to: string) {
            * late. It also compared a timestamp with a bare time, and ignored
            * the row's own status. Minutes are now converted properly and the
            * comparison uses the actual clock time. */
-          const checkIn = row.check_in.slice(11, 19);
+          /* check_in is a bare Postgres `time` — "14:56:42" — not a timestamp.
+           * Slicing characters 11-19 out of it, as this did, produced an empty
+           * string for every row, so every check-in failed the lateness test
+           * and a two-o'clock arrival was filed as present. Take the time from
+           * the value itself, whatever shape it arrives in. The row's own
+           * stored status is honoured too: if the attendance job already
+           * judged this arrival late, the copilot should not disagree with the
+           * record it is reading. */
           const limitSeconds = startOfDaySeconds(expected) + grace * 60;
-          const checkInSeconds = timeToSeconds(checkIn);
-          if (checkInSeconds !== null && checkInSeconds > limitSeconds) entry.lateDates.push(day);
+          const checkInSeconds = timeToSeconds(row.check_in);
+          const lateByClock = checkInSeconds !== null && checkInSeconds > limitSeconds;
+          const lateByRecord = String(row.status ?? '').trim().toLowerCase() === 'late';
+          if (lateByClock || lateByRecord) entry.lateDates.push(day);
           else entry.presentDates.push(day);
         } else if (row.status === 'Absent') entry.missingDates.push(day);
         else if (row.check_in) entry.presentDates.push(day);
