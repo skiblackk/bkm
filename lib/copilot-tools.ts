@@ -282,6 +282,25 @@ export const TOOL_SPECS: ToolSpec[] = [
   { name: 'prepare_access_request', description: 'Prepare an access or permission request for the approval workflow.', parameters: { type: 'object', properties: { permission: { type: 'string', description: 'Permission key requested' }, reason: { type: 'string', description: 'Why it is needed' } }, required: ['permission', 'reason'] } },
 ];
 
+/**
+ * A failed query is not an empty table.
+ *
+ * Five of these tools read `const { data }` and threw the error away. PostgREST
+ * answers a failed select with data = null and an error, and every one of those
+ * paths rendered the null as zero — "0 clients", "0 overdue tasks", "no audit
+ * activity". To a manager that reads as a finding: the firm has no clients, the
+ * team has nothing outstanding, nothing has happened. It is a coincidence of
+ * shape, not a fact, so the failure is reported as a failure.
+ */
+function failedLookup(tool: string, what: string, error: { message?: string } | null, scope: string): ToolResult {
+  console.error(`[copilot] ${tool} lookup failed:`, error?.message ?? 'unknown');
+  return {
+    tool, ok: false,
+    summary: `The ${what} lookup failed, so there is no figure to report. This is not a zero — treat it as unknown and say the lookup failed rather than telling the user there are none.`,
+    data: { error: true, what }, scope,
+  };
+}
+
 export async function executeTool(name: string, args: Record<string, unknown>, session: DemoSession): Promise<ToolResult> {
   try {
     switch (name) {
@@ -341,7 +360,8 @@ export async function executeTool(name: string, args: Record<string, unknown>, s
         if (!hasPermission(session, 'view_audit_logs') && !session.isAdmin) return deny(name, ['view_audit_logs']);
         const { from, to, label } = resolvePeriod(args.from as string | undefined, args.to as string | undefined);
         const admin = db();
-        const { data } = await admin.from('audit_events').select('id, actor_name, actor_role, action, target_type, detail, severity, created_at').gte('created_at', from).lte('created_at', to + 'T23:59:59').order('created_at', { ascending: false }).limit(30);
+        const { data, error } = await admin.from('audit_events').select('id, actor_name, actor_role, action, target_type, detail, severity, created_at').gte('created_at', from).lte('created_at', to + 'T23:59:59').order('created_at', { ascending: false }).limit(30);
+        if (error) return failedLookup(name, 'audit activity', error, `audit events, ${from} to ${to}`);
         const rows = (data ?? []) as Array<{ action: string }>;
         const counts = new Map<string, number>();
         for (const r of rows) counts.set(r.action, (counts.get(r.action) ?? 0) + 1);
@@ -355,7 +375,8 @@ export async function executeTool(name: string, args: Record<string, unknown>, s
       case 'employee_directory': {
         if (!hasPermission(session, 'view_staff_directory') && !hasPermission(session, 'view_user_directory') && !session.isAdmin) return deny(name, ['view_staff_directory']);
         const admin = db();
-        const { data } = await admin.from('profiles').select('id, full_name, email, is_admin, active, approval_status, roles(name)').order('full_name');
+        const { data, error } = await admin.from('profiles').select('id, full_name, email, is_admin, active, approval_status, roles(name)').order('full_name');
+        if (error) return failedLookup(name, 'staff', error, 'all staff profiles');
         const rows = (data ?? []).map((p: { id: string; full_name: string; email: string; active: boolean; approval_status: string; roles: { name?: string } | Array<{ name?: string }> | null }) => ({ id: p.id, name: p.full_name, email: p.email, role: (Array.isArray(p.roles) ? p.roles[0]?.name : (p.roles as { name?: string } | null)?.name) ?? 'Staff', active: p.active, approvalStatus: p.approval_status }));
         return { tool: name, ok: true, summary: `${rows.filter((r: { active: boolean }) => r.active).length} active account(s), ${rows.filter((r: { approvalStatus: string }) => r.approvalStatus === 'pending').length} awaiting approval.`, data: { people: rows }, scope: 'staff directory' };
       }
@@ -510,20 +531,23 @@ export async function executeTool(name: string, args: Record<string, unknown>, s
       }
       case 'my_tasks': {
         const admin = db();
-        const { data } = await admin.from('tasks').select('id, title, status, priority, due_date').eq('assigned_to', session.account).limit(30);
+        const { data, error } = await admin.from('tasks').select('id, title, status, priority, due_date').eq('assigned_to', session.account).limit(30);
+        if (error) return failedLookup(name, 'task', error, `tasks assigned to ${session.account}`);
         return { tool: name, ok: true, summary: `You have ${(data ?? []).filter((t: { status: string }) => t.status !== 'Completed').length} open task(s).`, data: { tasks: data }, scope: 'your own tasks' };
       }
       case 'finance_overview': {
         if (!hasPermission(session, 'view_finance') && !hasPermission(session, 'analyse_financial_data') && !session.isAdmin) return deny(name, ['view_finance', 'analyse_financial_data']);
         const admin = db();
-        const { data } = await admin.from('journal_entries').select('id, entry_date, description, status, created_at').order('entry_date', { ascending: false }).limit(100);
+        const { data, error } = await admin.from('journal_entries').select('id, entry_date, description, status, created_at').order('entry_date', { ascending: false }).limit(100);
+        if (error) return failedLookup(name, 'finance', error, 'journal entries');
         const counts = new Map<string, number>();
         for (const r of (data ?? []) as Array<{ status: string }>) counts.set(r.status, (counts.get(r.status ?? 'Draft') ?? 0) + 1);
         return { tool: name, ok: true, summary: `Journal entries: ${Array.from(counts.entries()).map(([s, c]) => `${s}×${c}`).join(', ') || 'none recorded'}.`, data: { entries: data }, scope: 'accounting journal (statement figures via the finance workspace)' };
       }
       case 'recent_broadcasts': {
         const admin = db();
-        const { data } = await admin.from('internal_messages').select('id, sender_name, body, created_at').eq('kind', 'broadcast').order('created_at', { ascending: false }).limit(10);
+        const { data, error } = await admin.from('internal_messages').select('id, sender_name, body, created_at').eq('kind', 'broadcast').order('created_at', { ascending: false }).limit(10);
+        if (error) return failedLookup(name, 'broadcast', error, 'company broadcasts');
         return { tool: name, ok: true, summary: `${(data ?? []).length} recent broadcast(s).`, data: { broadcasts: data }, scope: 'company broadcasts' };
       }
       case 'prepare_announcement_draft': {
