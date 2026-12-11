@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { deleteClientPermanently } from '@/lib/client-deletion';
 import { getDemoSession, hasPermission } from '@/lib/auth';
 import { getAiProvider, resolveModel, aiStatus, chatCompletionsUrl } from '@/lib/ai-provider';
 import { executeAgentTool, AGENT_TOOL_SPECS, type AgentProposal } from '@/lib/agent-tools';
@@ -613,18 +614,24 @@ export async function PUT(request: Request) {
       if (!before) return NextResponse.json({ error: 'That client record no longer exists.' }, { status: 404 });
       if (before.deleted_at) return NextResponse.json({ message: `${before.name} was already removed.` });
 
-      // Soft delete: hidden from the register, fully recoverable.
-      const { error } = await admin.from('clients').update({
-        deleted_at: new Date().toISOString(),
-        deleted_by: actor.id,
-        deleted_reason: str('reason').slice(0, 500),
-      }).eq('id', clientId);
-      if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+      /* Deletion is permanent, and the agent goes through the same gate as the
+       * screen does.
+       *
+       * It used to set deleted_at, which left the row in the table for ever and
+       * made "removed" a second class of client that every query and every
+       * duplicate check still had to think about. The gate matters more here
+       * than anywhere: an agent asked to tidy up can delete in a loop, so a
+       * client holding an invoice must be refused rather than quietly erased.
+       */
+      const outcome = await deleteClientPermanently(clientId, actor);
+      if (!outcome.ok) {
+        return NextResponse.json({ error: outcome.message, blocked: true }, { status: 409 });
+      }
 
       await log({
         action: 'agent_delete_client', targetType: 'Client', targetId: clientId,
-        summary: `Removed ${before.name}${str('reason') ? ` — ${str('reason')}` : ''}`,
-        reversible: true, undoPayload: { clientId, name: before.name },
+        summary: `Deleted ${outcome.name} permanently${str('reason') ? ` — ${str('reason')}` : ''}`,
+        reversible: false,
       });
       await recordAudit({
         actorId: actor.id, actorName: actor.name, actorRole: actor.role, action: 'agent_delete_client',

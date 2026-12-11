@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { createClient, updateClient, createQuotation, createReport, createTask, updateTask, deleteTask, addTaskComment, addEngagementHandover, listEngagementHandovers, findDuplicateClients, createEngagement, setClientRelationship, setClientLogo, addServiceCharge, recordClientPayment, issueReceipt } from '@/lib/data-access';
+import { deleteClientPermanently } from '@/lib/client-deletion';
+import { getSnapshot, createClient, updateClient, createQuotation, createReport, createTask, updateTask, deleteTask, addTaskComment, addEngagementHandover, listEngagementHandovers, findDuplicateClients, createEngagement, setClientRelationship, setClientLogo, addServiceCharge, recordClientPayment, issueReceipt } from '@/lib/data-access';
 import { z } from 'zod';
 import { getDemoSession, requirePermission } from '@/lib/auth';
 import { isPermissionError } from '@/lib/permissions';
@@ -63,6 +64,7 @@ const actionSchema = z.discriminatedUnion('action', [
     deadline: z.string().trim().min(8, 'A deadline is required.'),
   }),
   z.object({ action: z.literal('checkDuplicateClient'), name: z.string().trim().min(2).max(200), contactEmail: z.string().trim().optional() }),
+  z.object({ action: z.literal('deleteClientPermanently'), clientId: z.string().uuid() }),
   z.object({ action: z.literal('createClient'), ...clientFields }),
   z.object({ action: z.literal('updateClient'), clientId: z.string().uuid(), ...clientFields }),
   z.object({
@@ -272,6 +274,17 @@ export async function POST(request: Request) {
     if (input.action === 'checkDuplicateClient') {
       const found = await findDuplicateClients(input.name, input.contactEmail ?? '');
       return NextResponse.json({ duplicates: found.matches, total: found.total, hidden: found.hidden });
+    }
+    if (input.action === 'deleteClientPermanently') {
+      /* Deliberately not in CLIENT_PERMISSION's softer set: deleting a client
+       * for good is an administrator act, and the check is explicit here so
+       * nobody inherits it from a broad "manage clients" grant. */
+      if (!actionSession.isAdmin && !actionSession.permissions.includes('delete_clients')) {
+        return NextResponse.json({ error: 'Only an administrator can delete a client permanently.' }, { status: 403 });
+      }
+      const outcome = await deleteClientPermanently(input.clientId, actor);
+      if (!outcome.ok) return NextResponse.json({ error: outcome.message, blockers: outcome.blockers }, { status: 409 });
+      return NextResponse.json({ message: `${outcome.name} was deleted.`, snapshot: await getSnapshot() });
     }
     if (input.action === 'createClient') {
       const snapshot = await createClient(input, actor);

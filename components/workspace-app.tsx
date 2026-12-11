@@ -36,6 +36,7 @@ import {
   Pencil,
   Archive,
   ArchiveRestore,
+  Trash2,
   PauseCircle,
   PlayCircle,
   Sparkles,
@@ -332,9 +333,47 @@ function EmptyState({ title, detail }: { title: string; detail: string }) {
 
 function LoginView({ onCredentialLogin, onSignUp }: { onCredentialLogin: (email: string, password: string) => Promise<string | null>; onSignUp: (fullName: string, email: string, password: string, role: string) => Promise<string | null> }) {
 const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [loading, setLoading] = useState(false); const [credentialError, setCredentialError] = useState(''); const [mode, setMode] = useState<'signin' | 'signup'>('signin'); const [fullName, setFullName] = useState(''); const [role, setRole] = useState('Team Member'); const [roleOptions, setRoleOptions] = useState<string[]>(['Team Member']);
+  /* Password recovery. The API route to request a reset had existed all along
+   * with no way for a person to reach it — a forgotten password meant a phone
+   * call to the administrator. */
+  const [resetMode, setResetMode] = useState(false); const [resetSent, setResetSent] = useState(false); const [resetBusy, setResetBusy] = useState(false);
   useEffect(() => { fetch('/api/auth/roles').then((response) => response.json()).then((payload) => { const names: string[] = payload.roles ?? []; if (names.length) { setRoleOptions(names); setRole((current) => (names.includes(current) ? current : (names.includes('Team Member') ? 'Team Member' : names[0]))); } }).catch(() => undefined); }, []);
   const submit = async () => { setLoading(true); setCredentialError(''); if (mode === 'signup') { if (!fullName.trim() || !email.trim() || password.length < 8) { setCredentialError('Enter your full name, work email and a password of at least 8 characters.'); setLoading(false); return; } const error = await onSignUp(fullName.trim(), email.trim(), password, role); if (error) setCredentialError(error); setLoading(false); return; } if (email.trim() || password) { if (!email.trim() || !password) { setCredentialError('Enter both your work email and password.'); setLoading(false); return; } const error = await onCredentialLogin(email.trim(), password); if (error) setCredentialError(error); } else setCredentialError('Enter your work email and password.'); setLoading(false); };
-  return <main className="flex min-h-screen items-center justify-center bg-canvas px-5 py-10"><div className="grid grid-cols-1 w-full max-w-[980px] overflow-hidden animate-page-in rounded-[18px] border border-line bg-white shadow-deep md:grid-cols-[1.05fr_0.95fr]"><div className="relative overflow-hidden bg-navy p-8 text-white md:p-12"><div className="absolute -right-24 -top-24 h-72 w-72 rounded-full border border-gold/20" /><div className="absolute -bottom-28 -left-28 h-80 w-80 rounded-full border border-gold/10" /><div className="relative flex h-full flex-col"><img src="/brand/bkm-logo.png" alt="BKM Audit Tax Advisory" className="w-[180px] rounded bg-white p-2" /><div className="mt-auto pt-20"><div className="mb-3 inline-flex items-center gap-2 rounded-full border border-gold/30 bg-gold/10 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-navy">Internal workspace</div><h1 className="max-w-sm text-3xl font-semibold leading-tight tracking-[-0.04em]">A sharper view of the work behind every engagement.</h1><p className="mt-4 max-w-sm text-sm leading-6 text-white/65">Secure internal operations for BenKim Associates — audit, tax, accounting and advisory delivery in one control room.</p></div></div></div><div className="p-8 md:p-12"><div className="eyebrow text-navy/60">Authorised access</div><h2 className="mt-2 text-2xl font-semibold tracking-[-0.04em]">{mode === 'signup' ? 'Create your workspace account' : 'Sign in to the workspace'}</h2><p className="mt-2 text-sm leading-6 text-slate-500">{mode === 'signup' ? 'Choose your work email, password and role in the company. The BKM administrator reviews every new account before access is granted.' : 'Use the work email and password issued through the administrator-controlled account process.'}</p><div className="mt-6 space-y-3">{mode === 'signup' && <input className="field" autoComplete="name" placeholder="Full name" value={fullName} onChange={(event) => setFullName(event.target.value)} />}{mode === 'signup' && <select className="field" value={role} onChange={(event) => setRole(event.target.value)} aria-label="Your role in the company">{roleOptions.map((name) => <option key={name} value={name}>{name}</option>)}</select>}<input className="field" type="email" autoComplete="email" placeholder="Work email" value={email} onChange={(event) => setEmail(event.target.value)} /><input className="field" type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} placeholder="Password" value={password} onChange={(event) => setPassword(event.target.value)} />{mode === 'signup' && <p className="mt-1.5 text-[11px] text-slate-400">Use at least 8 characters.</p>}</div>{credentialError ? <div className="mt-5 border border-red-200 bg-red-50 px-3 py-3 text-xs leading-5 text-red-800">{credentialError}</div> : null}<button disabled={loading} onClick={() => void submit()} className="mt-7 flex w-full items-center justify-center gap-2 btn-3d rounded-md bg-navy px-4 py-3 text-sm font-semibold text-white transition hover:bg-[#1b255d] disabled:opacity-60">{loading && <Loader2 size={15} className="animate-spin" />} {mode === 'signup' ? 'Create account' : 'Sign in'} <ChevronRight size={16} /></button><button type="button" onClick={() => setMode(mode === 'signup' ? 'signin' : 'signup')} className="mt-4 block w-full text-center text-xs font-semibold text-navy underline-offset-2 hover:underline">{mode === 'signup' ? 'Already have an account? Sign in' : 'New to the workspace? Create an account'}</button><p className="mt-5 text-center text-[11px] leading-5 text-slate-400">Internal access only. Access is logged and limited by server-side permissions.</p><div className="mt-4 flex justify-center"><BuilderCredit /></div></div></div></main>;
+  return <main className="flex min-h-screen items-center justify-center bg-canvas px-5 py-10"><div className="grid grid-cols-1 w-full max-w-[980px] overflow-hidden animate-page-in rounded-[18px] border border-line bg-white shadow-deep md:grid-cols-[1.05fr_0.95fr]"><div className="relative overflow-hidden bg-navy p-8 text-white md:p-12"><div className="absolute -right-24 -top-24 h-72 w-72 rounded-full border border-gold/20" /><div className="absolute -bottom-28 -left-28 h-80 w-80 rounded-full border border-gold/10" /><div className="relative flex h-full flex-col"><img src="/brand/bkm-logo.png" alt="BKM Audit Tax Advisory" className="w-[180px] rounded bg-white p-2" /><div className="mt-auto pt-20"><div className="mb-3 inline-flex items-center gap-2 rounded-full border border-gold/30 bg-gold/10 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-navy">Internal workspace</div><h1 className="max-w-sm text-3xl font-semibold leading-tight tracking-[-0.04em]">A sharper view of the work behind every engagement.</h1><p className="mt-4 max-w-sm text-sm leading-6 text-white/65">Secure internal operations for BenKim Associates — audit, tax, accounting and advisory delivery in one control room.</p></div></div></div><div className="p-8 md:p-12"><div className="eyebrow text-navy/60">Authorised access</div><h2 className="mt-2 text-2xl font-semibold tracking-[-0.04em]">{mode === 'signup' ? 'Create your workspace account' : 'Sign in to the workspace'}</h2><p className="mt-2 text-sm leading-6 text-slate-500">{mode === 'signup' ? 'Choose your work email, password and role in the company. The BKM administrator reviews every new account before access is granted.' : 'Use the work email and password issued through the administrator-controlled account process.'}</p><div className="mt-6 space-y-3">{mode === 'signup' && <input className="field" autoComplete="name" placeholder="Full name" value={fullName} onChange={(event) => setFullName(event.target.value)} />}{mode === 'signup' && <select className="field" value={role} onChange={(event) => setRole(event.target.value)} aria-label="Your role in the company">{roleOptions.map((name) => <option key={name} value={name}>{name}</option>)}</select>}<input className="field" type="email" autoComplete="email" placeholder="Work email" value={email} onChange={(event) => setEmail(event.target.value)} /><input className="field" type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} placeholder="Password" value={password} onChange={(event) => setPassword(event.target.value)} />{mode === 'signup' && <p className="mt-1.5 text-[11px] text-slate-400">Use at least 8 characters.</p>}</div>{credentialError ? <div className="mt-5 border border-red-200 bg-red-50 px-3 py-3 text-xs leading-5 text-red-800">{credentialError}</div> : null}<button disabled={loading} onClick={() => void submit()} className="mt-7 flex w-full items-center justify-center gap-2 btn-3d rounded-md bg-navy px-4 py-3 text-sm font-semibold text-white transition hover:bg-[#1b255d] disabled:opacity-60">{loading && <Loader2 size={15} className="animate-spin" />} {mode === 'signup' ? 'Create account' : 'Sign in'} <ChevronRight size={16} /></button>{mode === 'signin' && (resetMode ? (
+          <div className="mt-5 rounded-lg border border-line bg-slate-50 p-4">
+            {resetSent ? (
+              <p className="text-xs leading-5 text-slate-600">
+                <strong className="text-navy">Check your inbox.</strong> If that address has an account here, a reset link is on its way. It can be used once, and the link expires — if it does, request another.
+              </p>
+            ) : (
+              <>
+                <div className="text-xs font-bold text-navy">Reset your password</div>
+                <p className="mt-1 text-[11px] leading-5 text-slate-500">Enter your work email and we will send a link to set a new password.</p>
+                <button
+                  type="button"
+                  disabled={resetBusy}
+                  onClick={async () => {
+                    if (!email.trim()) { setCredentialError('Enter your work email first.'); return; }
+                    setResetBusy(true); setCredentialError('');
+                    try {
+                      const response = await fetch('/api/auth/password-reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email.trim() }) });
+                      if (!response.ok) { const payload = await response.json().catch(() => ({})); throw new Error(payload.error ?? 'Password reset is not currently available.'); }
+                      setResetSent(true);
+                    } catch (caught) { setCredentialError(caught instanceof Error ? caught.message : 'Password reset is not currently available.'); }
+                    finally { setResetBusy(false); }
+                  }}
+                  className="mt-3 flex w-full items-center justify-center gap-2 rounded-md bg-navy px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-60"
+                >
+                  {resetBusy && <Loader2 size={14} className="animate-spin" />} Send reset link
+                </button>
+              </>
+            )}
+            <button type="button" onClick={() => { setResetMode(false); setResetSent(false); }} className="mt-3 block w-full text-center text-[11px] font-semibold text-slate-500 hover:text-navy">Back to sign in</button>
+          </div>
+        ) : (
+          <button type="button" onClick={() => setResetMode(true)} className="mt-3 block w-full text-center text-xs font-semibold text-slate-500 underline underline-offset-2 hover:text-navy">Forgot your password?</button>
+        ))}
+        <button type="button" onClick={() => setMode(mode === 'signup' ? 'signin' : 'signup')} className="mt-4 block w-full text-center text-xs font-semibold text-navy underline-offset-2 hover:underline">{mode === 'signup' ? 'Already have an account? Sign in' : 'New to the workspace? Create an account'}</button><p className="mt-5 text-center text-[11px] leading-5 text-slate-400">Internal access only. Access is logged and limited by server-side permissions.</p><div className="mt-4 flex justify-center"><BuilderCredit /></div></div></div></main>;
 }
 
 function CheckInGate({ session, onCheckIn }: { session: NonNullable<Session>; onCheckIn: () => Promise<void> }) { const [busy, setBusy] = useState(false); return <main className="flex min-h-screen items-center justify-center bg-canvas px-5 py-10"><div className="w-full max-w-lg rounded-2xl border border-line bg-white p-8 text-center shadow-deep"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gold/15 text-navy"><Clock3 size={25} /></div><div className="eyebrow mt-5">Daily attendance</div><h1 className="mt-2 text-2xl font-semibold tracking-[-0.04em] text-navy">Check in before you start work</h1><p className="mt-3 text-sm leading-6 text-slate-500">Hi {session.name}. Your check-in keeps the team informed and lets the administrator see who is available today.</p><button disabled={busy} onClick={async () => { setBusy(true); await onCheckIn(); setBusy(false); }} className="mt-7 flex w-full items-center justify-center gap-2 btn-3d rounded-lg bg-navy px-4 py-3 text-sm font-bold text-white disabled:opacity-60">{busy && <Loader2 size={15} className="animate-spin" />} Check in for today <ChevronRight size={16} /></button><p className="mt-4 text-[11px] text-slate-400">Expected check-in: 08:00 · grace period: 15 minutes</p></div></main>; }
@@ -544,6 +583,27 @@ function ClientDetail({ client, engagements, data, onNavigate, onResult }: { cli
     if (ok) setEditing(false);
   };
   const setStatus = (status: 'Active' | 'On hold' | 'Archived') => void call({ action: 'setClientStatus', clientId: client.id, status }, 'Unable to change the client status.', status);
+  /* Deletion is permanent now, so it gets a second step that states what will
+   * be destroyed. A one-click irreversible action on a client record is how
+   * nine of them disappeared in one afternoon. */
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const removeClient = async () => {
+    setDeleteBusy(true); setDeleteError('');
+    try {
+      const response = await fetch('/api/actions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'deleteClientPermanently', clientId: client.id }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The client could not be removed.');
+      if (payload.snapshot) onResult(payload, 'The client was deleted.');
+      else onNavigate('clients');
+    } catch (caught) {
+      setDeleteError(caught instanceof Error ? caught.message : 'The client could not be removed.');
+    } finally { setDeleteBusy(false); }
+  };
 
   const archived = client.status === 'Archived';
   return <div className="space-y-5">
@@ -592,7 +652,22 @@ function ClientDetail({ client, engagements, data, onNavigate, onResult }: { cli
           <button disabled={!!busy} onClick={() => setStatus(archived ? 'Active' : 'Archived')} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-slate-400 disabled:opacity-50">
             {archived ? <><ArchiveRestore size={12} />{busy === 'Active' ? 'Restoring…' : 'Restore from archive'}</> : <><Archive size={12} />{busy === 'Archived' ? 'Archiving…' : 'Archive client'}</>}
           </button>
+          <button disabled={!!busy || deleteBusy} onClick={() => setConfirmDelete(true)} className="flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 hover:border-red-400 disabled:opacity-50"><Trash2 size={12} />Delete…</button>
         </div>
+        {confirmDelete && (
+          <div className="mt-4 rounded-lg border border-red-300 bg-red-50 p-4">
+            <div className="text-xs font-bold text-red-900">Delete {client.name} permanently?</div>
+            <p className="mt-1.5 text-[11px] leading-5 text-red-900/85">
+              This removes the client record and its contact details from the database for good. There is no undo and no restore — the row is deleted, not hidden.
+              {client.documentCount + engagements.length > 0 && <> This client has {client.documentCount} document(s) and {engagements.length} engagement(s), so it will be <strong>refused</strong> — archive it instead.</>}
+            </p>
+            {deleteError && <div className="mt-2 rounded border border-red-300 bg-white px-3 py-2 text-[11px] leading-5 text-red-800">{deleteError}</div>}
+            <div className="mt-3 flex items-center gap-2">
+              <button disabled={deleteBusy} onClick={() => void removeClient()} className="rounded-md bg-red-700 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-60">{deleteBusy ? 'Deleting…' : 'Yes, delete permanently'}</button>
+              <button disabled={deleteBusy} onClick={() => { setConfirmDelete(false); setDeleteError(''); }} className="rounded-md border border-line bg-white px-3 py-2 text-[11px] font-semibold text-slate-600">Keep the client</button>
+            </div>
+          </div>
+        )}
       </>}
     </div>
 
