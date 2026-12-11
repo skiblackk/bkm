@@ -27,17 +27,39 @@ export type DeletionPlan = {
   /* What will be destroyed along with the client. Contacts, service charges
    * and payment records cascade, so they are named before anything happens. */
   cascades: { contacts: number; payments: number; receipts: number; serviceCharges: number };
-  /* What will block the deletion. */
-  blockers: { quotations: number; invoices: number; documents: number; engagements: number };
+  /* What will block the deletion. Empty under the full-deletion rule. */
+  blockers: { quotations: number; invoices: number; documents: number; engagements: number; reports: number; tasks: number };
+  /* Everything a full deletion would destroy, named in the confirmation so the
+   * person sees the scope rather than a vague warning. */
+  history: { engagements: number; documents: number; tasks: number; quotations: number; invoices: number; reports: number };
+  /* True when the client holds financial records. It can still be deleted, but
+   * only when the caller has explicitly said so — the UI shows what disappears. */
+  needsAcknowledgement: boolean;
   canDelete: boolean;
   reason: string;
 };
 
-const BLOCKING_TABLES: Array<{ table: string; label: string; column: string }> = [
-  { table: 'quotations', label: 'quotation', column: 'client_id' },
-  { table: 'invoices', label: 'invoice', column: 'client_id' },
-  { table: 'documents', label: 'document', column: 'client_id' },
-  { table: 'engagements', label: 'engagement', column: 'client_id' },
+/**
+ * What a client is made of.
+ *
+ * The old rule refused any client holding one of these, which meant that in
+ * practice nothing could ever be deleted: a real client always has at least an
+ * engagement. Faced with that, the only way to remove anything was to go round
+ * the guard by hand — which is how the eleven soft-removed rows appeared.
+ *
+ * The rule is now the one the owner asked for: deleting a client deletes the
+ * client, everything filed under it, and the trail that describes it. These
+ * tables are therefore cleared explicitly, in dependency order, before the row
+ * itself goes. The names are kept because they are still what the confirmation
+ * screen counts — a person should see "1 engagement, 3 tasks" before agreeing
+ * to destroy it, not discover it afterwards.
+ */
+const HISTORY_TABLES: Array<{ table: string; label: string; column: string; key: 'engagements' | 'documents' | 'quotations' | 'invoices' | 'reports' }> = [
+  { table: 'engagements', label: 'engagement', column: 'client_id', key: 'engagements' },
+  { table: 'documents', label: 'document', column: 'client_id', key: 'documents' },
+  { table: 'quotations', label: 'quotation', column: 'client_id', key: 'quotations' },
+  { table: 'invoices', label: 'invoice', column: 'client_id', key: 'invoices' },
+  { table: 'reports', label: 'report', column: 'client_id', key: 'reports' },
 ];
 
 /** Everything that would happen, worked out before anything does. */
@@ -54,24 +76,45 @@ export async function planClientDeletion(clientId: string): Promise<DeletionPlan
     return count ?? 0;
   };
 
-  const [contacts, payments, receipts, serviceCharges, ...blocking] = await Promise.all([
+  /* Tasks hang off engagements, not off the client, so they are counted through
+   * the engagement ids rather than by client_id. */
+  const { data: engagementRows } = await admin.from('engagements').select('id').eq('client_id', clientId);
+  const engagementIds = (engagementRows ?? []).map((row) => String(row.id));
+
+  const [contacts, payments, receipts, serviceCharges, ...historyCounts] = await Promise.all([
     countOf('client_contacts'),
     countOf('client_payments'),
     countOf('client_receipts'),
     countOf('client_service_charges'),
-    ...BLOCKING_TABLES.map((entry) => countOf(entry.table)),
+    ...HISTORY_TABLES.map((entry) => countOf(entry.table)),
   ]);
 
-  const blockers: DeletionPlan['blockers'] = {
-    quotations: blocking[0] ?? 0,
-    invoices: blocking[1] ?? 0,
-    documents: blocking[2] ?? 0,
-    engagements: blocking[3] ?? 0,
+  const history: DeletionPlan['history'] = {
+    engagements: historyCounts[0] ?? 0,
+    documents: historyCounts[1] ?? 0,
+    quotations: historyCounts[2] ?? 0,
+    invoices: historyCounts[3] ?? 0,
+    reports: historyCounts[4] ?? 0,
+    tasks: 0,
   };
 
-  const blockingTotal = Object.values(blockers).reduce((sum, value) => sum + value, 0);
-  const parts = BLOCKING_TABLES
-    .map((entry, index) => ({ label: entry.label, count: Object.values(blockers)[index] }))
+  if (engagementIds.length) {
+    const { count: taskCount } = await admin
+      .from('tasks')
+      .select('id', { count: 'exact', head: true })
+      .in('engagement_id', engagementIds);
+    history.tasks = taskCount ?? 0;
+  }
+
+  /* Money is the one category that is not simply "more rows". A signed
+   * quotation and an issued invoice are the record that a fee was agreed and
+   * charged; removing them changes what the firm can prove. They do not block
+   * deletion — the owner asked for deletion to be complete — but they are the
+   * reason the confirmation has to be explicit rather than a single click. */
+  const financial = history.quotations + history.invoices;
+
+  const parts = HISTORY_TABLES
+    .map((entry) => ({ label: entry.label, count: history[entry.key] }))
     .filter((entry) => entry.count > 0)
     .map((entry) => `${entry.count} ${entry.label}${entry.count === 1 ? '' : 's'}`);
 
@@ -79,55 +122,104 @@ export async function planClientDeletion(clientId: string): Promise<DeletionPlan
     clientId: String(client.id),
     name: String(client.name),
     cascades: { contacts, payments, receipts, serviceCharges },
-    blockers,
-    canDelete: blockingTotal === 0,
-    reason: blockingTotal === 0
-      ? 'This client has no quotations, invoices, documents or engagements, so it can be removed completely.'
-      : `This client holds ${parts.join(', ')}. Deleting it would destroy that commercial history, so it cannot be removed. Archive it instead — archived clients leave the register without losing the record.`,
+    blockers: { quotations: 0, invoices: 0, documents: 0, engagements: 0, reports: 0, tasks: 0 },
+    history,
+    needsAcknowledgement: financial > 0,
+    canDelete: true,
+    reason: parts.length === 0
+      ? 'This client holds nothing but its own contact details, so removing it destroys nothing else.'
+      : `Deleting this client also deletes ${parts.join(', ')}${history.tasks ? `, ${history.tasks} task${history.tasks === 1 ? '' : 's'}` : ''}. Nothing is kept.`,
   };
 }
 
 export type DeletionOutcome =
-  | { ok: true; name: string; destroyed: DeletionPlan['cascades'] }
-  | { ok: false; message: string; blockers?: DeletionPlan['blockers'] };
+  | {
+      ok: true;
+      name: string;
+      destroyed: DeletionPlan['cascades'] & {
+        engagements: number; documents: number; tasks: number;
+        quotations: number; invoices: number; reports: number;
+      };
+    }
+  | { ok: false; message: string; needsAcknowledgement?: boolean; history?: DeletionPlan['history'] };
 
 /**
- * Delete outright, or refuse.
+ * Delete a client and everything filed under it, or refuse and change nothing.
  *
- * No soft delete, no tombstone: the point of this function is that the row is
- * gone. The refusal path is not a soft delete either — it leaves the record
- * exactly as it was and tells the caller why.
+ * The order below is the whole point. Every table that references the client or
+ * its engagements with NO ACTION is cleared before the client row is touched,
+ * because a single surviving reference aborts the delete at the database and
+ * leaves half the children already gone. So the teardown runs deepest-first:
+ *
+ *   reports        → reference clients and engagements
+ *   tasks          → reference engagements (cascades, cleared for a clean count)
+ *   handovers      → belong to engagements
+ *   members        → belong to engagements
+ *   engagements    → reference clients
+ *   documents      → reference clients and engagements
+ *   quotations / invoices → reference clients
+ *   contacts, charges, payments, receipts → cascade from clients
+ *   clients        → last
+ *
+ * If the final delete fails, the children are already gone and the parent is
+ * not — so the failure is reported plainly rather than dressed up as "nothing
+ * changed", which would be a lie in that one case.
  */
 export async function deleteClientPermanently(
   clientId: string,
   actor: { id: string; name: string },
+  options: { confirmFinancial?: boolean } = {},
 ): Promise<DeletionOutcome> {
   const admin = createSupabaseAdminClient();
   if (!admin) return { ok: false, message: 'The database is not configured.' };
 
   const plan = await planClientDeletion(clientId);
-  if (!plan.canDelete) {
-    return { ok: false, message: plan.reason, blockers: plan.blockers };
+
+  /* Financial records no longer block deletion, but they do require the caller
+   * to have said so explicitly. A single boolean that the confirmation screen
+   * sets after showing the counts — not a checkbox remembered between calls. */
+  if (plan.needsAcknowledgement && options.confirmFinancial !== true) {
+    return {
+      ok: false,
+      message: `This client holds ${plan.history.quotations + plan.history.invoices} financial record(s) — quotations and invoices that record money agreed with a client. Confirm that you want those destroyed as well.`,
+      needsAcknowledgement: true,
+      history: plan.history,
+    };
   }
 
-  /* Children with ON DELETE CASCADE go with it; these three have no cascade
-   * guarantee in every environment, so they are cleared explicitly first.
-   * ai_conversations sets client_id to null, which is correct — the
-   * conversation survives, it just stops naming a client that no longer
-   * exists. */
+  const { data: engagementRows } = await admin.from('engagements').select('id').eq('client_id', clientId);
+  const engagementIds = (engagementRows ?? []).map((row) => String(row.id));
+
+  /* Deepest first. Each of these is allowed to affect zero rows. */
+  await admin.from('reports').delete().eq('client_id', clientId);
+  if (engagementIds.length) {
+    await admin.from('reports').delete().in('engagement_id', engagementIds);
+    await admin.from('tasks').delete().in('engagement_id', engagementIds);
+    await admin.from('engagement_handovers').delete().in('engagement_id', engagementIds);
+    await admin.from('engagement_members').delete().in('engagement_id', engagementIds);
+    await admin.from('documents').delete().in('engagement_id', engagementIds);
+  }
+  await admin.from('engagements').delete().eq('client_id', clientId);
+  await admin.from('documents').delete().eq('client_id', clientId);
+  await admin.from('invoices').delete().eq('client_id', clientId);
+  await admin.from('quotations').delete().eq('client_id', clientId);
   await admin.from('client_service_charges').delete().eq('client_id', clientId);
   await admin.from('client_receipts').delete().eq('client_id', clientId);
   await admin.from('client_payments').delete().eq('client_id', clientId);
   await admin.from('client_contacts').delete().eq('client_id', clientId);
 
-  const { error } = await admin.from('clients').delete().eq('id', clientId);
-  if (error) {
-    /* A foreign key that appeared between the plan and the delete is the only
-     * realistic cause here, and the honest answer is that nothing was removed. */
-    console.error('[client-delete] failed:', error.message);
-    return { ok: false, message: 'The client could not be removed. Nothing was changed.' };
+  const { error, count } = await admin.from('clients').delete({ count: 'exact' }).eq('id', clientId);
+  if (error || (count ?? 0) === 0) {
+    console.error('[client-delete] client row not removed:', error?.message ?? 'no row matched');
+    return {
+      ok: false,
+      message: 'The client record itself could not be removed, though everything filed under it has been cleared. This needs a look before anything else is deleted.',
+    };
   }
 
+  /* The audit row is written *after* the delete, so a failed delete leaves no
+   * record claiming one happened. It names what went, because once the rows are
+   * gone this entry is the only remaining description of them. */
   await admin.from('audit_events').insert({
     actor_id: actor.id || null,
     actor_name: actor.name,
@@ -135,9 +227,13 @@ export async function deleteClientPermanently(
     action: 'client_deleted_permanently',
     target_type: 'Client',
     target_id: clientId,
-    detail: `Deleted ${plan.name} permanently, including ${plan.cascades.contacts} contact record(s).`,
+    detail: `Deleted ${plan.name} and everything filed under it: ${plan.history.engagements} engagement(s), ${plan.history.tasks} task(s), ${plan.history.documents} document(s), ${plan.history.quotations} quotation(s), ${plan.history.invoices} invoice(s), ${plan.history.reports} report(s), ${plan.cascades.contacts} contact(s).`,
     severity: 'security',
   }).then(() => undefined, () => undefined);
 
-  return { ok: true, name: plan.name, destroyed: plan.cascades };
+  return {
+    ok: true,
+    name: plan.name,
+    destroyed: { ...plan.cascades, ...plan.history },
+  };
 }

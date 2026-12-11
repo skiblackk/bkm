@@ -589,14 +589,20 @@ function ClientDetail({ client, engagements, data, onNavigate, onResult }: { cli
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  /* Set when the server says "this holds money — say so again". Until it is
+   * ticked the delete is refused, so the financial records can never go by
+   * accident, only by a second, informed decision. */
+  const [acknowledgeFinancial, setAcknowledgeFinancial] = useState(false);
+  const [needsAck, setNeedsAck] = useState(false);
   const removeClient = async () => {
     setDeleteBusy(true); setDeleteError('');
     try {
       const response = await fetch('/api/actions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'deleteClientPermanently', clientId: client.id }),
+        body: JSON.stringify({ action: 'deleteClientPermanently', clientId: client.id, confirmFinancial: acknowledgeFinancial }),
       });
       const payload = await response.json();
+      if (response.status === 428) { setNeedsAck(true); throw new Error(payload.error ?? 'This needs confirming.'); }
       if (!response.ok) throw new Error(payload.error ?? 'The client could not be removed.');
       if (payload.snapshot) onResult(payload, 'The client was deleted.');
       else onNavigate('clients');
@@ -658,12 +664,19 @@ function ClientDetail({ client, engagements, data, onNavigate, onResult }: { cli
           <div className="mt-4 rounded-lg border border-red-300 bg-red-50 p-4">
             <div className="text-xs font-bold text-red-900">Delete {client.name} permanently?</div>
             <p className="mt-1.5 text-[11px] leading-5 text-red-900/85">
-              This removes the client record and its contact details from the database for good. There is no undo and no restore — the row is deleted, not hidden.
-              {client.documentCount + engagements.length > 0 && <> This client has {client.documentCount} document(s) and {engagements.length} engagement(s), so it will be <strong>refused</strong> — archive it instead.</>}
+              This removes the client from the database for good — the row itself, every engagement, task, document,
+              quotation, invoice and report filed under it, and its contact details. There is no undo and no restore.
+              {client.documentCount + engagements.length > 0 && <> What is about to go: <strong>{engagements.length} engagement(s), {client.documentCount} document(s)</strong>{client.documentCount + engagements.length > 0 ? ' and everything attached to them' : ''}.</>}
             </p>
+            {needsAck && (
+              <label className="mt-2 flex items-start gap-2 rounded border border-red-300 bg-white px-3 py-2 text-[11px] leading-5 text-red-900">
+                <input type="checkbox" checked={acknowledgeFinancial} onChange={(event) => setAcknowledgeFinancial(event.target.checked)} className="mt-0.5" />
+                <span>I understand this deletes the client&apos;s quotations and invoices as well — the record that fees were agreed and charged.</span>
+              </label>
+            )}
             {deleteError && <div className="mt-2 rounded border border-red-300 bg-white px-3 py-2 text-[11px] leading-5 text-red-800">{deleteError}</div>}
             <div className="mt-3 flex items-center gap-2">
-              <button disabled={deleteBusy} onClick={() => void removeClient()} className="rounded-md bg-red-700 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-60">{deleteBusy ? 'Deleting…' : 'Yes, delete permanently'}</button>
+              <button disabled={deleteBusy || (needsAck && !acknowledgeFinancial)} onClick={() => void removeClient()} className="rounded-md bg-red-700 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-60">{deleteBusy ? 'Deleting…' : 'Yes, delete permanently'}</button>
               <button disabled={deleteBusy} onClick={() => { setConfirmDelete(false); setDeleteError(''); }} className="rounded-md border border-line bg-white px-3 py-2 text-[11px] font-semibold text-slate-600">Keep the client</button>
             </div>
           </div>
@@ -1133,21 +1146,168 @@ function CreateEngagementForm({ data, refresh, onClose, onCreated }: {
   );
 }
 
+/**
+ * Creating a task, client first.
+ *
+ * The form used to open with two independent dropdowns — every engagement in
+ * the firm, and every member of staff — with no relationship between them. The
+ * result was that a task for a client could be raised against another client's
+ * engagement, and assigned to someone who is not on that job at all, and
+ * nothing anywhere said so. Client is therefore chosen first, and everything
+ * after it is filtered by that choice:
+ *
+ *   Client → its engagements, and the people actually working on them
+ *          → the engagement's manager is pre-selected, because most tasks on an
+ *            engagement belong to whoever is running it
+ *
+ * The assignee list also marks who is already carrying work, so "John has four
+ * open tasks" is visible at the moment of choosing rather than discovered on the
+ * staff screen afterwards.
+ */
 function CreateTaskForm({ data, refresh, onClose }: { data: DemoSnapshot; refresh: (snapshot: DemoSnapshot) => void; onClose: () => void }) {
-  const [form, setForm] = useState({ title: '', description: '', clientId: data.clients[0]?.id ?? '', engagementId: data.engagements[0]?.id ?? '', assignedTo: data.staff[0]?.id ?? '', priority: 'Medium', dueDate: businessDate() });
+  const firstClient = data.clients[0]?.id ?? '';
+  const [form, setForm] = useState({ title: '', description: '', clientId: firstClient, engagementId: '', assignedTo: '', priority: 'Medium', dueDate: businessDate() });
   const [saving, setSaving] = useState(false); const [error, setError] = useState('');
   const update = (key: keyof typeof form, value: string) => setForm((current) => ({ ...current, [key]: value }));
-  const submit = async () => { setSaving(true); setError(''); try { const response = await fetch('/api/actions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'createTask', ...form }) }); const payload = await response.json(); if (!response.ok) throw new Error(payload.error ?? 'Task could not be created.'); refresh(payload.snapshot); onClose(); } catch (caught) { setError(caught instanceof Error ? caught.message : 'Task could not be created.'); } finally { setSaving(false); } };
-  return <div className="panel border-teal-200 p-5"><div className="flex items-center justify-between"><SectionHeader eyebrow="New record" title="Create task" /><button type="button" onClick={onClose} className="text-xs text-slate-500">Cancel</button></div><div className="grid grid-cols-1 gap-3 md:grid-cols-2"><input className="field md:col-span-2" placeholder="Task title *" value={form.title} onChange={(event) => update('title', event.target.value)} /><textarea className="field md:col-span-2 min-h-[70px]" placeholder="Description" value={form.description} onChange={(event) => update('description', event.target.value)} /><select className="field" value={form.clientId} onChange={(event) => update('clientId', event.target.value)}><option value="">No client</option>{data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select><select className="field" value={form.engagementId} onChange={(event) => update('engagementId', event.target.value)}><option value="">No engagement</option>{data.engagements.map((engagement) => <option key={engagement.id} value={engagement.id}>{engagement.name}</option>)}</select><select className="field" value={form.assignedTo} onChange={(event) => update('assignedTo', event.target.value)}><option value="">Unassigned</option>{data.staff.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select><select className="field" value={form.priority} onChange={(event) => update('priority', event.target.value)}><option>Low</option><option>Medium</option><option>High</option><option>Critical</option></select><label className="text-xs font-semibold text-slate-500">Due date<input type="date" className="mt-1 field" value={form.dueDate} onChange={(event) => update('dueDate', event.target.value)} /></label></div>{error && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div>}<button type="button" disabled={saving || !form.title.trim()} onClick={() => void submit()} className="mt-4 rounded-lg bg-navy px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save task'}</button></div>;
+
+  /* Everything the chosen client implies. */
+  const clientEngagements = useMemo(
+    () => data.engagements.filter((engagement) => engagement.clientId === form.clientId),
+    [data.engagements, form.clientId],
+  );
+
+  /* The people on this client's work: engagement managers plus their teams. */
+  const teamForClient = useMemo(() => {
+    const ids = new Set<string>();
+    for (const engagement of clientEngagements) {
+      if (engagement.managerId) ids.add(engagement.managerId);
+      for (const id of engagement.teamIds) ids.add(id);
+    }
+    return data.staff.filter((member) => ids.has(member.id));
+  }, [clientEngagements, data.staff]);
+
+  const chosenEngagement = clientEngagements.find((engagement) => engagement.id === form.engagementId);
+
+  /* The assignee options: the client's team when it has one, otherwise the whole
+   * firm — a task raised before anyone is staffed should not be impossible. */
+  const assignable = teamForClient.length ? teamForClient : data.staff;
+
+  const openTaskCount = (staffId: string) =>
+    data.tasks.filter((task) => task.assignedTo === staffId && task.status !== 'Completed').length;
+
+  const chooseClient = (clientId: string) => {
+    const engagements = data.engagements.filter((engagement) => engagement.clientId === clientId);
+    /* Default to the client's only engagement, or to none of them — never to
+     * another client's, which is what the old form did. */
+    const engagement = engagements.length === 1 ? engagements[0] : null;
+    setForm((current) => ({
+      ...current,
+      clientId,
+      engagementId: engagement?.id ?? '',
+      assignedTo: engagement?.managerId ?? (current.assignedTo && data.staff.some((m) => m.id === current.assignedTo) ? current.assignedTo : ''),
+      title: current.title,
+    }));
+  };
+
+  const chooseEngagement = (engagementId: string) => {
+    const engagement = data.engagements.find((item) => item.id === engagementId);
+    setForm((current) => ({
+      ...current,
+      engagementId,
+      /* Follow the engagement's manager unless the person has deliberately
+       * picked somebody else. */
+      assignedTo: engagement?.managerId ?? current.assignedTo,
+    }));
+  };
+
+  const submit = async () => {
+    setSaving(true); setError('');
+    try {
+      const response = await fetch('/api/actions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'createTask', ...form, engagementId: form.engagementId || undefined, assignedTo: form.assignedTo || undefined, clientId: form.clientId || undefined }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'Task could not be created.');
+      refresh(payload.snapshot); onClose();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Task could not be created.');
+    } finally { setSaving(false); }
+  };
+
+  return <div className="panel border-teal-200 p-5">
+    <div className="flex items-center justify-between"><SectionHeader eyebrow="New record" title="Create task" /><button type="button" onClick={onClose} className="text-xs text-slate-500">Cancel</button></div>
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <input className="field md:col-span-2" placeholder="Task title *" value={form.title} onChange={(event) => update('title', event.target.value)} />
+      <textarea className="field md:col-span-2 min-h-[70px]" placeholder="Description" value={form.description} onChange={(event) => update('description', event.target.value)} />
+
+      <label className="block">
+        <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.13em] text-slate-500">Client *</span>
+        <select className="field" value={form.clientId} onChange={(event) => chooseClient(event.target.value)}>
+          {data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+        </select>
+      </label>
+
+      <label className="block">
+        <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.13em] text-slate-500">Engagement</span>
+        <select className="field" value={form.engagementId} onChange={(event) => chooseEngagement(event.target.value)} disabled={!clientEngagements.length}>
+          <option value="">{clientEngagements.length ? 'No engagement' : 'This client has no engagements yet'}</option>
+          {clientEngagements.map((engagement) => <option key={engagement.id} value={engagement.id}>{engagement.name} · {engagement.type}</option>)}
+        </select>
+      </label>
+
+      <label className="block md:col-span-2">
+        <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.13em] text-slate-500">
+          Assign to {teamForClient.length > 0 && <span className="normal-case tracking-normal text-slate-400">— {teamForClient.length} on this client&apos;s work</span>}
+        </span>
+        <select className="field" value={form.assignedTo} onChange={(event) => update('assignedTo', event.target.value)}>
+          <option value="">Unassigned</option>
+          {assignable.map((member) => {
+            const open = openTaskCount(member.id);
+            return <option key={member.id} value={member.id}>
+              {member.name} · {member.role}{open ? ` — ${open} open` : ' — free'}
+              {chosenEngagement?.managerId === member.id ? ' (engagement manager)' : ''}
+            </option>;
+          })}
+        </select>
+        {teamForClient.length > 0 && <p className="mt-1 text-[10px] leading-4 text-slate-400">Only people already on {data.clients.find((client) => client.id === form.clientId)?.name}&apos;s engagements are listed. Leave unassigned to keep it in the client queue.</p>}
+      </label>
+
+      <select className="field" value={form.priority} onChange={(event) => update('priority', event.target.value)}><option>Low</option><option>Medium</option><option>High</option><option>Critical</option></select>
+      <label className="text-xs font-semibold text-slate-500">Due date<input type="date" className="mt-1 field" value={form.dueDate} onChange={(event) => update('dueDate', event.target.value)} /></label>
+    </div>
+    {error && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div>}
+    <button type="button" disabled={saving || !form.title.trim() || !form.clientId} onClick={() => void submit()} className="mt-4 rounded-lg bg-navy px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save task'}</button>
+  </div>;
 }
 function TasksView({ data, refresh }: { data: DemoSnapshot; refresh: (snapshot: DemoSnapshot) => void }) {
   const [filter, setFilter] = useState<'All' | 'Overdue' | TaskStatus>('All');
+  const [clientFilter, setClientFilter] = useState('All');
   const [updating, setUpdating] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const tasks = data.tasks.filter((task) => filter === 'All' || (filter === 'Overdue' ? task.status !== 'Completed' && new Date(task.dueDate).getTime() < new Date(`${businessDate()}T00:00:00+03:00`).getTime() : task.status === filter));
+  /* Work is organised by client, so the list can be read that way. A task
+   * carries a client id directly, and where it has none it inherits the one
+   * from its engagement — otherwise tasks generated by an engagement would
+   * vanish from every client view. */
+  const clientOf = (task: (typeof data.tasks)[number]) =>
+    task.clientId || data.engagements.find((engagement) => engagement.id === task.engagementId)?.clientId || '';
+  const tasks = data.tasks
+    .filter((task) => clientFilter === 'All' || clientOf(task) === clientFilter)
+    .filter((task) => filter === 'All' || (filter === 'Overdue' ? task.status !== 'Completed' && new Date(task.dueDate).getTime() < new Date(`${businessDate()}T00:00:00+03:00`).getTime() : task.status === filter));
+  const clientsWithTasks = data.clients.filter((client) => data.tasks.some((task) => clientOf(task) === client.id));
   const clientName = (id: string) => data.clients.find((client) => client.id === id)?.name;
   const update = async (taskId: string, status: TaskStatus) => { setUpdating(taskId); const response = await fetch('/api/actions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'updateTask', taskId, status }) }); const payload = await response.json(); if (payload.snapshot) refresh(payload.snapshot); setUpdating(null); };
-  return <div className="space-y-5"><PageTitle eyebrow="Execution" title="Tasks" description="Assign, prioritize and move work through the engagement workflow." action={<button type="button" onClick={() => setAdding(true)} className="flex items-center gap-2 btn-3d rounded-md bg-teal-700 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-teal-600"><Plus size={14} /> Create task</button>} />{adding && <CreateTaskForm data={data} refresh={refresh} onClose={() => setAdding(false)} />}<div className="panel overflow-hidden"><div className="flex gap-1 overflow-x-auto border-b border-line px-4 pt-3">{(['All', 'Overdue', ...taskStatuses] as const).map((item) => <button key={item} onClick={() => setFilter(item)} className={`whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold ${filter === item ? 'border-teal-600 text-teal-700' : 'border-transparent text-slate-500 hover:text-ink'}`}>{item}{item === 'Overdue' && <span className="ml-1.5 rounded-full bg-red-50 px-1.5 py-0.5 text-[10px] text-red-700">{data.tasks.filter((task) => task.status !== 'Completed' && new Date(task.dueDate).getTime() < new Date(`${businessDate()}T00:00:00+03:00`).getTime()).length}</span>}</button>)}</div><div className="space-y-3 p-3 md:hidden">{tasks.map((task) => { const assignee = data.staff.find((member) => member.id === task.assignedTo); const overdue = task.status !== 'Completed' && new Date(task.dueDate).getTime() < new Date(`${businessDate()}T00:00:00+03:00`).getTime(); return <article key={task.id} className="rounded-xl border border-line bg-white p-3 shadow-sm"><div className="flex items-start gap-3"><div className="min-w-0 flex-1"><h3 className="break-words text-sm font-semibold leading-5 text-ink">{task.title}</h3><p className="mt-1 break-words text-[11px] leading-4 text-slate-500">{task.description}</p></div><Badge tone={task.priority === 'Critical' ? 'danger' : task.priority === 'High' ? 'amber' : 'neutral'}>{task.priority}</Badge></div><div className="mt-3 grid grid-cols-2 gap-3 border-t border-line pt-3 text-[11px]"><div><div className="text-slate-400">Assignee</div><div className="mt-1 flex min-w-0 items-center gap-1.5 font-semibold text-slate-700"><Avatar initials={assignee?.initials ?? '—'} color={assignee?.color} size="sm" /><span className="min-w-0 break-words">{assignee?.name ?? 'Unassigned'}</span></div></div><div><div className="text-slate-400">Due</div><div className={`mt-1 font-semibold ${overdue ? 'text-red-700' : 'text-slate-700'}`}>{task.dueDate}</div></div></div><label className="mt-3 block text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">Status<select disabled={updating === task.id} value={task.status} onChange={(event) => update(task.id, event.target.value as TaskStatus)} className="mt-1 w-full rounded-lg border border-line bg-white px-2 py-2 text-xs font-semibold normal-case tracking-normal text-slate-700 outline-none focus:border-teal-400">{taskStatuses.map((status) => <option key={status}>{status}</option>)}</select></label></article>; })}</div>{!tasks.length && <div className="p-4"><EmptyState title="No tasks here" detail={filter === 'All' ? 'Nothing is assigned yet. Create the first task, or let an engagement generate them.' : `Nothing matches "${filter}". Switch back to All to see everything.`} /></div>}
+  return <div className="space-y-5"><PageTitle eyebrow="Execution" title="Tasks" description="Assign, prioritize and move work through the engagement workflow." action={<button type="button" onClick={() => setAdding(true)} className="flex items-center gap-2 btn-3d rounded-md bg-teal-700 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-teal-600"><Plus size={14} /> Create task</button>} />{adding && <CreateTaskForm data={data} refresh={refresh} onClose={() => setAdding(false)} />}<div className="panel overflow-hidden"><div className="flex flex-wrap items-center gap-2 border-b border-line px-4 pb-2 pt-3">
+          <select value={clientFilter} onChange={(event) => setClientFilter(event.target.value)} className="rounded-md border border-line bg-white px-2 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-teal-400" aria-label="Filter tasks by client">
+            <option value="All">All clients ({data.tasks.length})</option>
+            {clientsWithTasks.map((client) => (
+              <option key={client.id} value={client.id}>{client.name} ({data.tasks.filter((task) => clientOf(task) === client.id).length})</option>
+            ))}
+            {data.tasks.some((task) => !clientOf(task)) && <option value="none">No client ({data.tasks.filter((task) => !clientOf(task)).length})</option>}
+          </select>
+          {clientFilter !== 'All' && <button type="button" onClick={() => setClientFilter('All')} className="text-[11px] font-semibold text-teal-700">Show all clients</button>}
+        </div>
+        <div className="flex gap-1 overflow-x-auto border-b border-line px-4 pt-3">{(['All', 'Overdue', ...taskStatuses] as const).map((item) => <button key={item} onClick={() => setFilter(item)} className={`whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold ${filter === item ? 'border-teal-600 text-teal-700' : 'border-transparent text-slate-500 hover:text-ink'}`}>{item}{item === 'Overdue' && <span className="ml-1.5 rounded-full bg-red-50 px-1.5 py-0.5 text-[10px] text-red-700">{data.tasks.filter((task) => task.status !== 'Completed' && new Date(task.dueDate).getTime() < new Date(`${businessDate()}T00:00:00+03:00`).getTime()).length}</span>}</button>)}</div><div className="space-y-3 p-3 md:hidden">{tasks.map((task) => { const assignee = data.staff.find((member) => member.id === task.assignedTo); const overdue = task.status !== 'Completed' && new Date(task.dueDate).getTime() < new Date(`${businessDate()}T00:00:00+03:00`).getTime(); return <article key={task.id} className="rounded-xl border border-line bg-white p-3 shadow-sm"><div className="flex items-start gap-3"><div className="min-w-0 flex-1"><h3 className="break-words text-sm font-semibold leading-5 text-ink">{task.title}</h3><p className="mt-1 break-words text-[11px] leading-4 text-slate-500">{task.description}</p></div><Badge tone={task.priority === 'Critical' ? 'danger' : task.priority === 'High' ? 'amber' : 'neutral'}>{task.priority}</Badge></div><div className="mt-3 grid grid-cols-2 gap-3 border-t border-line pt-3 text-[11px]"><div><div className="text-slate-400">Assignee</div><div className="mt-1 flex min-w-0 items-center gap-1.5 font-semibold text-slate-700"><Avatar initials={assignee?.initials ?? '—'} color={assignee?.color} size="sm" /><span className="min-w-0 break-words">{assignee?.name ?? 'Unassigned'}</span></div></div><div><div className="text-slate-400">Due</div><div className={`mt-1 font-semibold ${overdue ? 'text-red-700' : 'text-slate-700'}`}>{task.dueDate}</div></div></div><label className="mt-3 block text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">Status<select disabled={updating === task.id} value={task.status} onChange={(event) => update(task.id, event.target.value as TaskStatus)} className="mt-1 w-full rounded-lg border border-line bg-white px-2 py-2 text-xs font-semibold normal-case tracking-normal text-slate-700 outline-none focus:border-teal-400">{taskStatuses.map((status) => <option key={status}>{status}</option>)}</select></label></article>; })}</div>{!tasks.length && <div className="p-4"><EmptyState title="No tasks here" detail={filter === 'All' ? 'Nothing is assigned yet. Create the first task, or let an engagement generate them.' : `Nothing matches "${filter}". Switch back to All to see everything.`} /></div>}
             <div className="hidden overflow-x-auto md:block"><table className="task-table w-full min-w-[980px] text-left"><thead className="bg-slate-50 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400"><tr><th className="w-[29%] whitespace-nowrap px-5 py-3">Task</th><th className="task-mobile-hide w-[16%] whitespace-nowrap px-3 py-3">Client</th><th className="task-assignee w-[18%] whitespace-nowrap px-3 py-3">Assignee</th><th className="task-mobile-hide w-[11%] whitespace-nowrap px-3 py-3">Due</th><th className="w-[11%] whitespace-nowrap px-3 py-3">Priority</th><th className="task-status w-[15%] whitespace-nowrap px-3 py-3">Status</th><th className="task-mobile-hide px-5 py-3" /></tr></thead><tbody className="divide-y divide-line">{tasks.map((task) => { const assignee = data.staff.find((member) => member.id === task.assignedTo); return <tr key={task.id} className="group hover:bg-slate-50"><td className="px-5 py-4"><div className="task-title max-w-[280px] text-xs font-semibold leading-5">{task.title}</div><div className="task-title mt-1 max-w-[280px] text-[11px] leading-4 text-slate-400">{task.description}</div></td><td className="task-mobile-hide px-3 py-4 align-top text-xs leading-5 text-slate-600"><span className="block break-words">{clientName(task.clientId)}</span></td><td className="task-assignee px-3 py-4"><div className="flex min-w-0 items-center gap-2"><Avatar initials={assignee?.initials ?? '—'} color={assignee?.color} size="sm" /><span className="min-w-0 break-words text-xs font-semibold leading-4">{assignee?.name}</span></div></td><td className={`task-mobile-hide px-3 py-4 text-xs tabular ${task.status !== 'Completed' && new Date(task.dueDate).getTime() < new Date(`${businessDate()}T00:00:00+03:00`).getTime() ? 'font-semibold text-red-700' : 'text-slate-600'}`}>{task.dueDate}</td><td className="px-3 py-4"><Badge tone={task.priority === 'Critical' ? 'danger' : task.priority === 'High' ? 'amber' : 'neutral'}>{task.priority}</Badge></td><td className="task-status px-3 py-4"><select disabled={updating === task.id} value={task.status} onChange={(event) => update(task.id, event.target.value as TaskStatus)} className="border border-line bg-white px-2 py-1.5 text-[11px] font-semibold outline-none focus:border-teal-400">{taskStatuses.map((status) => <option key={status}>{status}</option>)}</select></td><td className="task-mobile-hide px-5 py-4 text-right text-[10px] text-slate-400">Use Status to update</td></tr>; })}</tbody></table>{!tasks.length && <EmptyState title="No matching tasks" detail="Try a different status filter." />}</div></div></div>;
 }
 

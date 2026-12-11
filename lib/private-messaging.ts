@@ -199,6 +199,60 @@ export async function setNotificationRead(notificationId: string, recipientId: s
   return toNotification(data as NotificationRow);
 }
 
+/**
+ * Clearing notifications.
+ *
+ * 121 of them had accumulated with no way to remove a single one: the bell
+ * offered "mark all read" and nothing else, so unread count went down but the
+ * list never did. Read and gone are different things, and only the second
+ * stops a pile growing.
+ *
+ * Deletion is scoped to the recipient in the same query as the id, so an id
+ * belonging to somebody else matches nothing — the same guarantee the read
+ * toggle already relies on. No error is raised for a no-match: a notification
+ * that is already gone is the outcome the caller wanted.
+ */
+export async function deleteNotifications(recipientId: string, ids: string[]): Promise<number> {
+  if (!UUID.test(recipientId) || ids.length === 0) return 0;
+  const admin = client();
+  const { data, error } = await admin
+    .from('notifications')
+    .delete()
+    .eq('recipient_id', recipientId)
+    .in('id', ids)
+    .select('id');
+  if (error) throw new Error(error.message);
+  return (data ?? []).length;
+}
+
+/** Remove every read notification. Unread ones are kept, because an unread
+ *  notification is a thing not yet dealt with. */
+export async function clearReadNotifications(recipientId: string): Promise<number> {
+  if (!UUID.test(recipientId)) return 0;
+  const admin = client();
+  const { data, error } = await admin
+    .from('notifications')
+    .delete()
+    .eq('recipient_id', recipientId)
+    .eq('is_read', true)
+    .select('id');
+  if (error) throw new Error(error.message);
+  return (data ?? []).length;
+}
+
+/** Everything, read and unread. Only ever this person's own. */
+export async function clearAllNotifications(recipientId: string): Promise<number> {
+  if (!UUID.test(recipientId)) return 0;
+  const admin = client();
+  const { data, error } = await admin
+    .from('notifications')
+    .delete()
+    .eq('recipient_id', recipientId)
+    .select('id');
+  if (error) throw new Error(error.message);
+  return (data ?? []).length;
+}
+
 export async function markAllNotificationsRead(recipientId: string) {
   if (!UUID.test(recipientId)) return [];
   const admin = client();

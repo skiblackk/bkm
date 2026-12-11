@@ -64,7 +64,7 @@ const actionSchema = z.discriminatedUnion('action', [
     deadline: z.string().trim().min(8, 'A deadline is required.'),
   }),
   z.object({ action: z.literal('checkDuplicateClient'), name: z.string().trim().min(2).max(200), contactEmail: z.string().trim().optional() }),
-  z.object({ action: z.literal('deleteClientPermanently'), clientId: z.string().uuid() }),
+  z.object({ action: z.literal('deleteClientPermanently'), clientId: z.string().uuid(), confirmFinancial: z.boolean().optional() }),
   z.object({ action: z.literal('createClient'), ...clientFields }),
   z.object({ action: z.literal('updateClient'), clientId: z.string().uuid(), ...clientFields }),
   z.object({
@@ -282,9 +282,29 @@ export async function POST(request: Request) {
       if (!actionSession.isAdmin && !actionSession.permissions.includes('delete_clients')) {
         return NextResponse.json({ error: 'Only an administrator can delete a client permanently.' }, { status: 403 });
       }
-      const outcome = await deleteClientPermanently(input.clientId, actor);
-      if (!outcome.ok) return NextResponse.json({ error: outcome.message, blockers: outcome.blockers }, { status: 409 });
-      return NextResponse.json({ message: `${outcome.name} was deleted.`, snapshot: await getSnapshot() });
+      const outcome = await deleteClientPermanently(input.clientId, actor, { confirmFinancial: input.confirmFinancial });
+      if (!outcome.ok) {
+        /* 428 Precondition Required when the only thing missing is an explicit
+         * acknowledgement of what will be destroyed. The screen uses it to
+         * turn the warning into a decision rather than an error. */
+        return NextResponse.json(
+          { error: outcome.message, needsAcknowledgement: outcome.needsAcknowledgement ?? false, history: outcome.history ?? null },
+          { status: outcome.needsAcknowledgement ? 428 : 409 },
+        );
+      }
+      const d = outcome.destroyed;
+      const parts = [
+        d.engagements ? `${d.engagements} engagement${d.engagements === 1 ? '' : 's'}` : '',
+        d.tasks ? `${d.tasks} task${d.tasks === 1 ? '' : 's'}` : '',
+        d.documents ? `${d.documents} document${d.documents === 1 ? '' : 's'}` : '',
+        d.quotations ? `${d.quotations} quotation${d.quotations === 1 ? '' : 's'}` : '',
+        d.invoices ? `${d.invoices} invoice${d.invoices === 1 ? '' : 's'}` : '',
+        d.contacts ? `${d.contacts} contact${d.contacts === 1 ? '' : 's'}` : '',
+      ].filter(Boolean);
+      return NextResponse.json({
+        message: parts.length ? `${outcome.name} was deleted, along with ${parts.join(', ')}.` : `${outcome.name} was deleted.`,
+        snapshot: await getSnapshot(),
+      });
     }
     if (input.action === 'createClient') {
       const snapshot = await createClient(input, actor);

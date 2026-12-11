@@ -209,14 +209,33 @@ export default function AttendanceAlertToasts() {
 export function AttendanceAlertBell() {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Notification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [clearing, setClearing] = useState<'' | 'read' | 'all'>('');
 
+  /**
+   * Everything, not just attendance.
+   *
+   * The bell used to filter to category 'Attendance' and slice to eight. Every
+   * other notification was written, counted, and never shown — 121 of them had
+   * accumulated by December with no place in the interface that listed them and
+   * nothing that could remove one. The unread badge was also computed from that
+   * filtered slice, so it under-reported the backlog.
+   */
   const load = async () => {
     const response = await fetch('/api/notifications', { cache: 'no-store' });
     if (!response.ok) return;
-    const payload = (await response.json()) as { notifications?: Notification[] };
-    setItems((payload.notifications ?? []).filter((item) => item.category === 'Attendance').slice(0, 8));
+    const payload = (await response.json()) as { notifications?: Notification[]; unreadCount?: number };
+    setItems(payload.notifications ?? []);
+    setUnreadCount(payload.unreadCount ?? 0);
   };
+
+  useEffect(() => {
+    void load();
+    /* Kept fresh while closed so the badge is not stale on a long-open screen. */
+    const timer = setInterval(() => { void load(); }, 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => { if (open) void load(); }, [open]);
 
@@ -229,33 +248,81 @@ export function AttendanceAlertBell() {
     setBusy(false);
   };
 
-  const unread = items.filter((item) => !item.isRead).length;
+  const remove = async (id: string) => {
+    /* Removed from the list first so the row disappears under the click rather
+     * than after a round trip. The reload that follows is the authority. */
+    setItems((current) => current.filter((item) => item.id !== id));
+    await fetch('/api/notifications', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => undefined);
+    void load();
+  };
+
+  const clear = async (mode: 'read' | 'all') => {
+    setClearing(mode);
+    await fetch('/api/notifications', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(mode === 'read' ? { clearRead: true } : { clearAll: true }),
+    }).catch(() => undefined);
+    await load();
+    setClearing('');
+  };
+
+  const readCount = items.filter((item) => item.isRead).length;
+  const shown = items.slice(0, 40);
 
   return (
     <div className="relative z-[80]">
-      <button type="button" aria-label="Alerts" onClick={() => setOpen((value) => !value)} className="relative flex h-9 w-9 items-center justify-center rounded-md border border-line bg-white text-navy hover:border-gold">
+      <button type="button" aria-label={`Alerts${unreadCount ? `, ${unreadCount} unread` : ''}`} onClick={() => setOpen((value) => !value)} className="relative flex h-9 w-9 items-center justify-center rounded-md border border-line bg-white text-navy hover:border-gold">
         <BellRing size={15} />
-        {unread > 0 && <span className="absolute -right-1 -top-1 flex min-h-4 min-w-4 items-center justify-center rounded-full bg-gold px-1 text-[9px] font-bold text-navy">{unread}</span>}
+        {unreadCount > 0 && <span className="absolute -right-1 -top-1 flex min-h-4 min-w-4 items-center justify-center rounded-full bg-gold px-1 text-[9px] font-bold text-navy">{unreadCount > 99 ? '99+' : unreadCount}</span>}
       </button>
-      {open && <div className="absolute left-0 top-11 z-[95] w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-line bg-white shadow-deep">
+      {open && <div className="absolute left-0 top-11 z-[95] w-[min(400px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-line bg-white shadow-deep">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <div><div className="text-sm font-semibold text-navy">Alerts</div><div className="mt-0.5 text-[10px] text-slate-400">Attendance and email assistant</div></div>
-          <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="text-slate-400 hover:text-navy"><X size={14} /></button>
+          <div>
+            <div className="text-sm font-semibold text-navy">Notifications</div>
+            <div className="mt-0.5 text-[10px] text-slate-400">{items.length} kept · {unreadCount} unread</div>
+          </div>
+          <div className="flex items-center gap-2">
+            {readCount > 0 && (
+              <button type="button" disabled={!!clearing} onClick={() => void clear('read')} className="rounded border border-line px-2 py-1 text-[10px] font-semibold text-slate-600 hover:border-slate-400 disabled:opacity-40">
+                {clearing === 'read' ? 'Clearing…' : `Clear ${readCount} read`}
+              </button>
+            )}
+            {items.length > 0 && (
+              <button type="button" disabled={!!clearing} onClick={() => { if (window.confirm(`Remove all ${items.length} notifications? This cannot be undone.`)) void clear('all'); }} className="rounded border border-red-200 px-2 py-1 text-[10px] font-semibold text-red-700 hover:border-red-400 disabled:opacity-40">
+                {clearing === 'all' ? 'Clearing…' : 'Clear all'}
+              </button>
+            )}
+            <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="text-slate-400 hover:text-navy"><X size={14} /></button>
+          </div>
         </div>
-        <div className="max-h-[340px] overflow-y-auto">
-          {items.map((item) => (
-            <button key={item.id} type="button" disabled={busy} onClick={() => void openRecord(item)} className={`block w-full border-b border-line px-4 py-3 text-left hover:bg-slate-50 ${item.isRead ? 'bg-white' : 'bg-gold/5'}`}>
-              <div className="flex items-start gap-2">
+        <div className="max-h-[380px] overflow-y-auto">
+          {shown.map((item) => (
+            <div key={item.id} className={`group flex items-start gap-2 border-b border-line px-4 py-3 ${item.isRead ? 'bg-white' : 'bg-gold/5'}`}>
+              <button type="button" disabled={busy} onClick={() => void openRecord(item)} className="flex min-w-0 flex-1 items-start gap-2 text-left">
                 <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${item.isRead ? 'bg-slate-200' : 'bg-red-500'}`} />
                 <span className="min-w-0 flex-1">
                   <span className="block text-xs font-semibold text-navy">{item.title}</span>
                   <span className="mt-0.5 block text-[11px] leading-4 text-slate-600">{item.body}</span>
                   <span className="mt-1 block text-[10px] text-slate-400">{clock(item.createdAt)}</span>
                 </span>
-              </div>
-            </button>
+              </button>
+              <button
+                type="button"
+                aria-label={`Delete: ${item.title}`}
+                onClick={() => void remove(item.id)}
+                className="mt-0.5 shrink-0 rounded p-1 text-slate-300 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 focus:opacity-100"
+              >
+                <X size={12} />
+              </button>
+            </div>
           ))}
           {!items.length && <div className="px-4 py-8 text-center"><CheckCircle2 size={18} className="mx-auto text-emerald-400" /><div className="mt-2 text-xs font-semibold text-slate-500">Nothing to report</div><div className="mt-1 text-[10px] text-slate-400">Everyone due in has checked in, and no mail needs you.</div></div>}
+          {items.length > shown.length && (
+            <div className="px-4 py-3 text-center text-[10px] text-slate-400">
+              Showing the {shown.length} most recent. Clear the read ones to get back to a short list.
+            </div>
+          )}
         </div>
         {busy && <div className="flex items-center gap-2 border-t border-line px-4 py-2 text-[10px] text-slate-400"><Loader2 size={12} className="animate-spin" />Opening…</div>}
       </div>}

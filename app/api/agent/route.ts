@@ -623,7 +623,11 @@ export async function PUT(request: Request) {
        * than anywhere: an agent asked to tidy up can delete in a loop, so a
        * client holding an invoice must be refused rather than quietly erased.
        */
-      const outcome = await deleteClientPermanently(clientId, actor);
+      /* The agent asking to delete a client is a person asking through the agent,
+       * so the same acknowledgement applies — but the model cannot tick it. It
+       * reports what would go and asks the person to confirm on the client page,
+       * which is the only place destruction of financial records is agreed. */
+      const outcome = await deleteClientPermanently(clientId, actor, { confirmFinancial: false });
       if (!outcome.ok) {
         return NextResponse.json({ error: outcome.message, blocked: true }, { status: 409 });
       }
