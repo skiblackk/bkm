@@ -20,6 +20,28 @@ import { emailShell, sendEmail } from '@/lib/email';
  * Whichever path is used, the caller is told whether it worked. A reset flow
  * that claims success over a failed send is worse than one that admits it.
  */
+/**
+ * The name people see in their inbox.
+ *
+ * It used to be hard-coded to "BKM Associates" while the address underneath was
+ * whatever mailbox happened to be connected first, so the message arrived
+ * looking like "BKM Associates <joshuamusumbistarboy@gmail.com>" — a personal
+ * Gmail address wearing a firm's name. That reads as a spoof to anyone paying
+ * attention, and it is the sort of thing a spam filter agrees with.
+ *
+ * The display name is now configurable and defaults to the platform the firm
+ * runs on rather than a person's name. The address still belongs to whichever
+ * Gmail account is connected: Gmail refuses to send as an address it has not
+ * verified, so the honest choice is a professional *name* over the real,
+ * deliverable address — not a fake address that bounces or lands in spam.
+ *
+ * To send from a firm address instead, add and verify it as a "send as" alias
+ * in that Gmail account, then set BKM_MAIL_FROM_NAME / BKM_MAIL_FROM_EMAIL.
+ */
+export function resetSenderName(): string {
+  return process.env.BKM_MAIL_FROM_NAME || process.env.BKM_NOTIFY_FROM_NAME || 'AgentPlus';
+}
+
 export async function sendResetLinkEmail(input: {
   to: string;
   fullName: string;
@@ -36,7 +58,7 @@ export async function sendResetLinkEmail(input: {
     '',
     'The link works once and expires in an hour. If you did not ask for this, ignore this message — your password has not changed and nobody can use the link without your inbox.',
     '',
-    'BKM Associates',
+    resetSenderName(),
   ].join('\n');
 
   /* 1. The firm's own mailbox. */
@@ -57,7 +79,7 @@ export async function sendResetLinkEmail(input: {
           await sendMessage({
             provider: 'google',
             accessToken: token.accessToken,
-            from: { name: 'BKM Associates', address: String(connection.email_address) },
+            from: { name: resetSenderName(), address: process.env.BKM_MAIL_FROM_EMAIL || String(connection.email_address) },
             message: {
               to: [input.to],
               subject,
