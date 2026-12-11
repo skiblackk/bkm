@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { SectionHeader } from '@/components/ui';
 import {
   AlertTriangle, ArrowDownToLine, CheckCircle2, Copy, KeyRound, Loader2, Plug,
   RefreshCw, ShieldCheck, Sparkles, TriangleAlert, X,
@@ -62,6 +63,70 @@ const severityTone: Record<string, string> = {
   medium: 'bg-gold/15 text-navy',
   low: 'bg-slate-100 text-slate-600',
 };
+
+type MailIdentity = { email: string; aliases?: Array<{ address: string; name: string | null; verified: boolean; isDefault: boolean }>; error?: string };
+
+/**
+ * How system mail leaves the building.
+ *
+ * The reset email was arriving as "BKM Associates <someone@gmail.com>" — a
+ * firm's name over a personal address — and the only way to find out what was
+ * actually available was to query Gmail by hand. This panel answers the
+ * question on screen: which mailboxes are connected, which addresses each may
+ * send as, and whether those addresses are verified.
+ */
+function MailSenderPanel() {
+  const [identities, setIdentities] = useState<MailIdentity[] | null>(null);
+  const [failed, setFailed] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/admin/mail-identities', { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`provider returned ${response.status}`);
+        const payload = await response.json() as { connections?: MailIdentity[] };
+        if (!cancelled) setIdentities(payload.connections ?? []);
+      })
+      .catch((error: Error) => { if (!cancelled) setFailed(error.message); });
+    return () => { cancelled = true; };
+  }, []);
+
+  return (
+    <div className="panel p-5">
+      <SectionHeader eyebrow="Outbound mail" title="Who system email comes from" />
+      <p className="mt-2 text-xs leading-5 text-slate-500">
+        Password resets and other system mail are sent from a connected mailbox under the name
+        <strong className="text-navy"> AgentPlus</strong>. The address underneath is the mailbox&apos;s own, because Gmail
+        will only send as an address it has verified — so a firm address shows here only once it is added as a send-as
+        alias in that Gmail account and confirmed.
+      </p>
+      {failed && <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">Could not read the sending identities ({failed}).</div>}
+      {!identities && !failed && <div className="mt-3 text-[11px] text-slate-400">Checking the connected mailboxes…</div>}
+      <div className="mt-3 space-y-2">
+        {(identities ?? []).map((identity) => (
+          <div key={identity.email} className="rounded-md border border-line bg-slate-50/60 px-3 py-2.5">
+            <div className="text-xs font-semibold text-navy">{identity.email}</div>
+            {identity.error && <div className="mt-1 text-[10px] text-red-700">{identity.error}</div>}
+            {(identity.aliases ?? []).map((alias) => (
+              <div key={alias.address} className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                <span className={`inline-block h-1.5 w-1.5 rounded-full ${alias.verified ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                <span className="font-medium">{alias.address}</span>
+                <span className="text-slate-400">{alias.verified ? 'verified' : 'not verified'}</span>
+                {alias.isDefault && <span className="text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-400">default</span>}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      {(identities?.length ?? 0) > 0 && (
+        <p className="mt-3 text-[10px] leading-4 text-slate-400">
+          To send from a firm address: open that Gmail account → Settings → Accounts → &ldquo;Send mail as&rdquo; → add and verify the
+          address, then set <code className="rounded bg-slate-100 px-1">BKM_MAIL_FROM_EMAIL</code>.
+        </p>
+      )}
+    </div>
+  );
+}
 
 export default function BridgeWorkspace() {
   const [keys, setKeys] = useState<BridgeKey[]>([]);
@@ -197,6 +262,7 @@ export default function BridgeWorkspace() {
     {notice && <div className="flex items-start gap-2 rounded-xl border border-teal-200 bg-teal-50/60 p-4 text-xs font-semibold text-teal-800"><CheckCircle2 size={14} className="mt-0.5 shrink-0" />{notice}</div>}
 
     {/* ---- the key ---- */}
+    <MailSenderPanel />
     <div className="panel p-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>

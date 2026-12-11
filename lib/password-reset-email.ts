@@ -61,16 +61,25 @@ export async function sendResetLinkEmail(input: {
     resetSenderName(),
   ].join('\n');
 
-  /* 1. The firm's own mailbox. */
+  /* 1. The firm's own mailbox.
+   *
+   * Prefer a mailbox that is NOT the recipient's own account. Gmail is
+   * unreliable about a message addressed to the account that sent it — it can
+   * land only in Sent, or be quietly dropped — and the person locked out would
+   * then wait for a mail that will never show up in their inbox. With two
+   * mailboxes connected there is always a genuine cross-account delivery
+   * available, so the reset for Joshua's own account comes from the second
+   * mailbox and arrives like any other message. */
   const admin = createSupabaseAdminClient();
   if (admin) {
-    const { data: connection } = await admin
+    const { data: mailboxes } = await admin
       .from('mail_connections')
       .select('id, profile_id, email_address, status')
       .eq('status', 'connected')
-      .order('connected_at', { ascending: true })
-      .limit(1)
-      .maybeSingle();
+      .order('connected_at', { ascending: true });
+
+    const all = mailboxes ?? [];
+    const connection = all.find((row) => String(row.email_address).toLowerCase() !== input.to.toLowerCase()) ?? all[0];
 
     if (connection?.id && connection.profile_id) {
       const token = await getAccessToken(String(connection.profile_id), String(connection.id));
