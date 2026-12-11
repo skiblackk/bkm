@@ -49,6 +49,12 @@ export async function GET() {
       // button appears only when the server would allow it — the button is a
       // convenience, the check in the OAuth route is the control.
       canConnectOfficial: session.isAdmin,
+      // Sent so the screen can offer "use another of my own mailboxes" without
+      // an extra round trip, and so the admin authorisation call has the right
+      // person to attach the address to. It is the caller's own id — not a
+      // choice the client makes about whose mailbox it may widen.
+      staffId: session.staffId ?? null,
+      canAuthoriseOwnMailbox: session.isAdmin,
       connections: connections.map((connection) => ({
         id: connection.id,
         provider: connection.provider,

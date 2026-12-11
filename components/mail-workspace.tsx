@@ -59,6 +59,8 @@ type MailConnectionView = {
 
 type MailState = {
   canConnectOfficial?: boolean;
+  staffId?: string | null;
+  canAuthoriseOwnMailbox?: boolean;
   connections: MailConnectionView[];
   providers: ProviderOption[];
   connected: boolean;
@@ -84,11 +86,12 @@ function ProviderMark({ provider }: { provider: 'google' | 'microsoft' }) {
   );
 }
 
-function Disconnected({ state, onConnect, connecting, guidance }: {
+function Disconnected({ state, onConnect, connecting, guidance, onChanged }: {
   state: MailState;
   onConnect: (provider: 'google' | 'microsoft') => void;
   connecting: string | null;
   guidance: Guidance | null;
+  onChanged: () => void;
 }) {
   return (
     <div className="space-y-5">
@@ -107,6 +110,12 @@ function Disconnected({ state, onConnect, connecting, guidance }: {
             own sign-in page.
           </p>
         </div>
+
+        {state.staffId && state.canAuthoriseOwnMailbox && (
+          <div className="mx-auto mt-6 max-w-3xl">
+            <OwnMailboxPanel staffId={state.staffId} reload={onChanged} />
+          </div>
+        )}
 
         {guidance && (
           <div className="mx-auto mt-6 max-w-3xl rounded-lg border border-amber-200 bg-amber-50 p-4 text-left">
@@ -156,6 +165,103 @@ function Disconnected({ state, onConnect, connecting, guidance }: {
           </p>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * A second mailbox of your own.
+ *
+ * The rule that refused agentplusstoreai@gmail.com was doing its job — a
+ * personal slot may not hold an address that is not yours — but it left a real
+ * person stuck. Joshua has two mailboxes and both are his, and the only two
+ * outcomes the screen offered were "connect the address on your profile" and
+ * "connect the firm's shared inbox", neither of which is the mailbox he wanted.
+ *
+ * The server has always had the missing third answer: an administrator may
+ * authorise an extra address for a named person, because BKM staff sign in with
+ * one address and mail from another. What was missing was any way to reach it.
+ * This panel is that way, and it says plainly what it is doing — "this is mine,
+ * let me connect it" — rather than asking someone to know that they are
+ * authorising themselves.
+ */
+function OwnMailboxPanel({ staffId, reload }: { staffId: string; reload: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [address, setAddress] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const allow = async () => {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const response = await fetch('/api/admin/mail-authorisations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          staffId,
+          emailAddress: address.trim(),
+          provider: 'google',
+          reason: 'Owned by this person; connected as their own personal mailbox.',
+        }),
+      });
+      const payload = await response.json() as { message?: string; error?: string };
+      if (!response.ok) throw new Error(payload.error ?? `the server returned ${response.status}`);
+      setNotice(payload.message ?? 'That address may now be connected.');
+      setAddress('');
+      setOpen(false);
+      reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'That address could not be authorised.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <div className="rounded-lg border border-line bg-slate-50/70 px-3 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-navy">Using another mailbox of your own?</p>
+            <p className="mt-0.5 text-[11px] leading-5 text-slate-500">
+              A personal mailbox must be an address that is yours. If you have a second one, add it here first and
+              it can then be connected like any other.
+            </p>
+          </div>
+          <button type="button" onClick={() => { setOpen(true); setNotice(''); }} className="shrink-0 rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy hover:bg-slate-50">
+            Add one of mine
+          </button>
+        </div>
+        {notice && <p className="mt-2 text-[11px] font-semibold text-emerald-700">{notice}</p>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-lg border border-line bg-slate-50/70 px-3 py-3">
+      <p className="text-xs font-semibold text-navy">Add another mailbox that is yours</p>
+      <p className="mt-0.5 text-[11px] leading-5 text-slate-500">
+        Enter the address, then connect it with the Google button below. You will still sign in to Google as that
+        account — this only tells BKM the address belongs to you.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <input
+          className="field min-w-[240px] flex-1"
+          type="email"
+          placeholder="your.other.address@gmail.com"
+          value={address}
+          onChange={(event) => setAddress(event.target.value)}
+          onKeyDown={(event) => { if (event.key === 'Enter') void allow(); }}
+        />
+        <button type="button" onClick={() => void allow()} disabled={busy || !address.trim()} className="rounded-md bg-navy px-3 py-2 text-[11px] font-bold text-white hover:bg-[#1b255d] disabled:opacity-40">
+          {busy ? <Loader2 size={12} className="animate-spin" /> : 'Allow this address'}
+        </button>
+        <button type="button" onClick={() => { setOpen(false); setError(''); }} className="rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-slate-600">
+          Cancel
+        </button>
+      </div>
+      {error && <p className="mt-2 text-[11px] font-semibold text-red-700">{error}</p>}
     </div>
   );
 }
@@ -728,7 +834,7 @@ export default function MailWorkspace() {
       )}
 
       {active.length === 0 ? (
-        <Disconnected state={state} onConnect={connect} connecting={connecting} guidance={guidance} />
+        <Disconnected state={state} onConnect={connect} connecting={connecting} guidance={guidance} onChanged={() => { void load(); }} />
       ) : active.length === 1 ? (
         <MailInbox connectionId={active[0].id} onNeedsReconnect={() => void load()} />
       ) : (
