@@ -70,12 +70,19 @@ export async function GET() {
     }
   }
 
-  const [tasks, people, departments] = await Promise.all([
+  const [tasks, people, departments, clientRows, engagementRows] = await Promise.all([
     query,
     canAssign
       ? admin.from('profiles').select('id, full_name').eq('active', true).order('full_name')
       : Promise.resolve({ data: [{ id: me, full_name: session.name }] }),
     admin.from('departments').select('id, name').eq('is_active', true).order('name'),
+    /* Clients and engagements are sent so the create form can ask for the client
+     * first and then offer only that client's engagements and the people on
+     * them. Without them the form could only offer every engagement in the firm
+     * and every member of staff, which is how a task ends up against the wrong
+     * client's job and assigned to somebody not on it. */
+    admin.from('clients').select('id, name').is('deleted_at', null).order('name'),
+    admin.from('engagements').select('id, client_id, name, manager_id').order('name'),
   ]);
 
   if (tasks.error) {
@@ -105,6 +112,10 @@ export async function GET() {
     tasks: rows,
     people: (people.data ?? []).map((person) => ({ id: String(person.id), name: String(person.full_name) })),
     departments: (departments.data ?? []).map((item) => ({ id: String(item.id), name: String(item.name) })),
+    clients: ((clientRows.data ?? []) as Array<{ id: string; name: string }>).map((row) => ({ id: String(row.id), name: String(row.name) })),
+    engagements: ((engagementRows.data ?? []) as Array<{ id: string; client_id: string; name: string; manager_id: string | null }>).map((row) => ({
+      id: String(row.id), clientId: String(row.client_id), name: String(row.name), managerId: row.manager_id ? String(row.manager_id) : '',
+    })),
     canAssign,
     canDeleteAny: session.isAdmin || session.permissions.includes('delete_team_tasks'),
   });

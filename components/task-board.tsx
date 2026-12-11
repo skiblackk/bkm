@@ -75,10 +75,13 @@ export default function TaskBoard({
   const [tasks, setTasks] = useState<Task[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
+  const [clients, setClients] = useState<{ id: string; name: string }[]>([]);
+  const [engagements, setEngagements] = useState<{ id: string; clientId: string; name: string; managerId: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const [status, setStatus] = useState('all');
   const [assignee, setAssignee] = useState('all');
+  const [clientFilter, setClientFilter] = useState('all');
   const [search, setSearch] = useState('');
 
   const [creating, setCreating] = useState(false);
@@ -94,6 +97,8 @@ export default function TaskBoard({
       setTasks(body.tasks ?? []);
       setPeople(body.people ?? []);
       setDepartments(body.departments ?? []);
+      setClients(body.clients ?? []);
+      setEngagements(body.engagements ?? []);
       setState('ready');
     } catch {
       setError('Tasks could not be reached.'); setState('error');
@@ -110,10 +115,20 @@ export default function TaskBoard({
     return tasks.filter((task) => {
       if (status !== 'all' && task.status !== status) return false;
       if (assignee !== 'all' && task.assignedTo !== assignee) return false;
+      /* Work is organised by client, so the list can be read that way. A task
+       * with no client of its own belongs to its engagement's client. */
+      if (clientFilter !== 'all') {
+        const owner = task.clientId || engagements.find((engagement) => engagement.id === task.engagementId)?.clientId || '';
+        if (clientFilter === 'none' ? owner !== '' : owner !== clientFilter) return false;
+      }
       if (!needle) return true;
       return `${task.title} ${task.description}`.toLowerCase().includes(needle);
     });
-  }, [tasks, status, assignee, search]);
+  }, [tasks, status, assignee, search, clientFilter, engagements]);
+
+  const clientName = useMemo(() => new Map(clients.map((client) => [client.id, client.name])), [clients]);
+  const clientsWithWork = clients.filter((client) =>
+    tasks.some((task) => (task.clientId || engagements.find((engagement) => engagement.id === task.engagementId)?.clientId) === client.id));
 
   const counts = useMemo(() => ({
     open: tasks.filter((task) => task.status !== 'Completed').length,
@@ -193,6 +208,15 @@ export default function TaskBoard({
             <option value="all">Any status</option>
             {STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
           </select>
+          <select value={clientFilter} onChange={(event) => setClientFilter(event.target.value)} aria-label="Filter by client" className="rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-navy outline-none focus:border-gold">
+            <option value="all">All clients</option>
+            {clientsWithWork.map((client) => (
+              <option key={client.id} value={client.id}>
+                {client.name} ({tasks.filter((task) => (task.clientId || engagements.find((engagement) => engagement.id === task.engagementId)?.clientId) === client.id).length})
+              </option>
+            ))}
+            {tasks.some((task) => !(task.clientId || engagements.find((engagement) => engagement.id === task.engagementId)?.clientId)) && <option value="none">No client</option>}
+          </select>
           <select value={assignee} onChange={(event) => setAssignee(event.target.value)} className="rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-navy outline-none focus:border-gold">
             <option value="all">Anyone</option>
             <option value={me.id}>Assigned to me</option>
@@ -215,6 +239,13 @@ export default function TaskBoard({
                 <span className="min-w-[180px] flex-1">
                   <span className="block text-sm font-medium text-navy">{task.title}</span>
                   <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
+                    {/* The client is the first thing anyone asks about a task,
+                        so it sits next to the assignee rather than a click away. */}
+                    {(() => {
+                      const owner = task.clientId || engagements.find((engagement) => engagement.id === task.engagementId)?.clientId || '';
+                      const name = owner ? clientName.get(owner) : '';
+                      return name ? <span className="font-medium text-navy/60">{name}</span> : null;
+                    })()}
                     <span>{personName.get(task.assignedTo) ?? 'Unassigned'}</span>
                     {task.departmentId && <span className="flex items-center gap-1"><Building2 size={10} />{departmentName.get(task.departmentId)}</span>}
                     {task.attachments?.length > 0 && <span className="flex items-center gap-1"><Paperclip size={10} />{task.attachments.length}</span>}
@@ -237,6 +268,8 @@ export default function TaskBoard({
       {creating && (
         <CreateTaskDialog
           people={people}
+          clients={clients}
+          engagements={engagements}
           departments={departments}
           canAssign={canAssign}
           me={me}
@@ -264,9 +297,11 @@ export default function TaskBoard({
 }
 
 function CreateTaskDialog({
-  people, departments, canAssign, me, onClose, onCreated,
+  people, clients, engagements, departments, canAssign, me, onClose, onCreated,
 }: {
   people: Person[];
+  clients: { id: string; name: string }[];
+  engagements: { id: string; clientId: string; name: string; managerId: string }[];
   departments: { id: string; name: string }[];
   canAssign: boolean;
   me: { id: string; name: string };
@@ -276,7 +311,43 @@ function CreateTaskDialog({
   const [form, setForm] = useState({
     title: '', description: '', assignedTo: canAssign ? '' : me.id,
     priority: 'Medium', dueDate: '', startDate: '', departmentId: '',
+    clientId: clients[0]?.id ?? '', engagementId: '',
   });
+
+  /* Client first, then everything follows from it.
+   *
+   * The form used to have no notion of a client at all: a task carried an
+   * engagement id it never asked for and was assigned from the whole firm's
+   * staff list. Work here is organised by client, so the client is the first
+   * question and the next two answers are derived — this client's engagements,
+   * and the people actually on them. */
+  const clientEngagements = engagements.filter((engagement) => engagement.clientId === form.clientId);
+  const teamForClient = (() => {
+    const ids = new Set<string>();
+    for (const engagement of clientEngagements) {
+      if (engagement.managerId) ids.add(engagement.managerId);
+      /* Server sends engagement managers; anyone else on the job appears once
+       * they are staffed, so the union here is what we can know. */
+    }
+    return people.filter((person) => ids.has(person.id));
+  })();
+  const assignable = teamForClient.length ? teamForClient : people;
+
+  const chooseClient = (clientId: string) => {
+    const own = engagements.filter((engagement) => engagement.clientId === clientId);
+    const only = own.length === 1 ? own[0] : null;
+    setForm((current) => ({
+      ...current,
+      clientId,
+      engagementId: only?.id ?? '',
+      assignedTo: only?.managerId ?? current.assignedTo,
+    }));
+  };
+
+  const chooseEngagement = (engagementId: string) => {
+    const engagement = engagements.find((item) => item.id === engagementId);
+    setForm((current) => ({ ...current, engagementId, assignedTo: engagement?.managerId ?? current.assignedTo }));
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -291,6 +362,8 @@ function CreateTaskDialog({
           title: form.title,
           description: form.description || undefined,
           assignedTo: form.assignedTo || undefined,
+          clientId: form.clientId || undefined,
+          engagementId: form.engagementId || undefined,
           priority: form.priority,
           dueDate: form.dueDate || undefined,
           startDate: form.startDate || undefined,
@@ -317,11 +390,25 @@ function CreateTaskDialog({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2"><label className={label}>Title</label><input className={field} value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></div>
           <div className="sm:col-span-2"><label className={label}>Description</label><textarea className={`${field} min-h-[80px] resize-y`} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></div>
-          <div><label className={label}>Assign to</label>
+          <div>
+            <label className={label}>Client</label>
+            <select className={field} value={form.clientId} onChange={(event) => chooseClient(event.target.value)}>
+              {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className={label}>Engagement</label>
+            <select className={field} value={form.engagementId} onChange={(event) => chooseEngagement(event.target.value)} disabled={!clientEngagements.length}>
+              <option value="">{clientEngagements.length ? 'Whole client' : 'No engagements yet'}</option>
+              {clientEngagements.map((engagement) => <option key={engagement.id} value={engagement.id}>{engagement.name}</option>)}
+            </select>
+          </div>
+          <div className="sm:col-span-2"><label className={label}>Assign to{teamForClient.length ? ` — ${teamForClient.length} on this client` : ''}</label>
             <select className={field} value={form.assignedTo} onChange={(event) => setForm({ ...form, assignedTo: event.target.value })} disabled={!canAssign}>
               <option value="">Unassigned</option>
-              {people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+              {assignable.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
             </select>
+            {!canAssign && <p className="mt-1 text-[10px] text-slate-400">You can assign work to yourself only.</p>}
           </div>
           <div><label className={label}>Priority</label>
             <select className={field} value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value })}>
