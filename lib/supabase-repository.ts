@@ -1169,7 +1169,7 @@ function nameSimilarity(a: string, b: string) {
 export async function findDuplicateClients(name: string, contactEmail = '') {
   const client = db();
   const wanted = normaliseClientName(name);
-  if (!wanted) return [];
+  if (!wanted) return { matches: [], total: 0, hidden: 0 };
   // A client's people live in client_contacts, not on the record itself.
   /* Removed clients are still clients.
    *
@@ -1195,7 +1195,7 @@ export async function findDuplicateClients(name: string, contactEmail = '') {
     if (!key || !value) continue;
     emailsByClient.set(key, [...(emailsByClient.get(key) ?? []), value]);
   }
-  return (data ?? [])
+  const matches = (data ?? [])
     .map((row) => {
       const id = String(row.id);
       const existing = normaliseClientName(String(row.name ?? ''));
@@ -1243,8 +1243,16 @@ export async function findDuplicateClients(name: string, contactEmail = '') {
       };
     })
     .filter((row) => row.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 5);
+    .sort((a, b) => b.score - a.score);
+  /* Show five, but count them all. "China Yuanda Real Estate Ltd" matches six
+   * of the seven copies on file; reporting "5 duplicates" while a sixth sits
+   * off the end of the list reads as a complete answer, so the caller gets the
+   * true total alongside the rows it is showing. */
+  return {
+    matches: matches.slice(0, 5).map(({ score: _score, ...rest }) => rest),
+    total: matches.length,
+    hidden: Math.max(0, matches.length - 5),
+  };
 }
 
 /**

@@ -374,6 +374,8 @@ function ClientsView({ data, onNavigate, refresh }: { data: DemoSnapshot; onNavi
   // is already split across two clients and someone has to merge them by hand.
   const [duplicates, setDuplicates] = useState<Array<{ id: string; name: string; status: string; contactEmail: string; reason: string; score: number; removedAt?: string }>>([]);
   const [dismissedDuplicates, setDismissedDuplicates] = useState(false);
+  const [duplicateTotal, setDuplicateTotal] = useState(0);
+  const [duplicateHidden, setDuplicateHidden] = useState(0);
   useEffect(() => {
     const name = form.name.trim();
     if (!adding || dismissedDuplicates || name.length < 3) { setDuplicates([]); return; }
@@ -386,7 +388,11 @@ function ClientsView({ data, onNavigate, refresh }: { data: DemoSnapshot; onNavi
           body: JSON.stringify({ action: 'checkDuplicateClient', name, contactEmail: form.contactEmail.trim() }),
         });
         const result = await response.json();
-        if (!cancelled && response.ok) setDuplicates(result.duplicates ?? []);
+        if (!cancelled && response.ok) {
+          setDuplicates(result.duplicates ?? []);
+          setDuplicateTotal(Number(result.total ?? (result.duplicates ?? []).length));
+          setDuplicateHidden(Number(result.hidden ?? 0));
+        }
       } catch { /* the check is advisory; a failed lookup must not block a legitimate create */ }
     }, 450);
     return () => { cancelled = true; clearTimeout(timer); };
@@ -442,7 +448,7 @@ function ClientsView({ data, onNavigate, refresh }: { data: DemoSnapshot; onNavi
             <AlertCircle size={15} className="mt-0.5 shrink-0 text-amber-700" />
             <div className="min-w-0">
               <div className="text-xs font-bold text-amber-900">
-                {duplicates.length === 1 ? 'This client may already be on file' : `This client may already be on file ${duplicates.length} times`}
+                {duplicateTotal <= 1 ? 'This client may already be on file' : `This client may already be on file ${duplicateTotal} times`}
               </div>
               <p className="mt-1 text-[11px] leading-5 text-amber-900/80">
                 {duplicates.some((duplicate) => duplicate.removedAt)
@@ -460,7 +466,17 @@ function ClientsView({ data, onNavigate, refresh }: { data: DemoSnapshot; onNavi
                   </li>
                 ))}
               </ul>
-              <button type="button" onClick={() => setDismissedDuplicates(true)} className="mt-3 text-[11px] font-semibold text-amber-900 underline underline-offset-2">
+              {duplicateHidden > 0 && (
+                <p className="mt-2 text-[11px] leading-5 font-semibold text-amber-900">
+                  {duplicateHidden} more match{duplicateHidden === 1 ? '' : 'es'} not listed above. Sort those out first — at this point a new record almost certainly is not what you want.
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={duplicateHidden > 0}
+                onClick={() => setDismissedDuplicates(true)}
+                className="mt-3 text-[11px] font-semibold text-amber-900 underline underline-offset-2 disabled:opacity-40 disabled:no-underline"
+              >
                 These are different organisations — create a new record anyway
               </button>
             </div>

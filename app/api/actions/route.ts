@@ -270,8 +270,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ snapshot, message: 'Engagement opened.' });
     }
     if (input.action === 'checkDuplicateClient') {
-      const duplicates = await findDuplicateClients(input.name, input.contactEmail ?? '');
-      return NextResponse.json({ duplicates });
+      const found = await findDuplicateClients(input.name, input.contactEmail ?? '');
+      return NextResponse.json({ duplicates: found.matches, total: found.total, hidden: found.hidden });
     }
     if (input.action === 'createClient') {
       const snapshot = await createClient(input, actor);
