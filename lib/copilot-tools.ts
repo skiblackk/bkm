@@ -146,8 +146,8 @@ async function attendanceFindings(from: string, to: string) {
   const grace = Number(settings?.grace_minutes ?? 0);
   const expected = String(settings?.expected_check_in ?? '');
   const onLeave = (userId: string, date: string) => (leaves ?? []).some((l: { user_id: string; starts_on: string; ends_on: string }) => l.user_id === userId && String(l.starts_on).slice(0, 10) <= date && String(l.ends_on).slice(0, 10) >= date);
-  const perPerson = new Map<string, { name: string; lateDates: string[]; missingDates: string[]; presentDates: string[]; leaveDates: string[]; earlyDepartures: string[] }>();
-  for (const [id, name] of Array.from(nameOf)) perPerson.set(id, { name, lateDates: [], missingDates: [], presentDates: [], leaveDates: [], earlyDepartures: [] });
+  const perPerson = new Map<string, { name: string; lateDates: string[]; lateTimes: string[]; missingDates: string[]; presentDates: string[]; leaveDates: string[]; earlyDepartures: string[] }>();
+  for (const [id, name] of Array.from(nameOf)) perPerson.set(id, { name, lateDates: [], lateTimes: [], missingDates: [], presentDates: [], leaveDates: [], earlyDepartures: [] });
   const days: string[] = [];
   const start = new Date(from + 'T00:00:00Z'); const end = new Date(to + 'T00:00:00Z');
   for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
@@ -181,8 +181,12 @@ async function attendanceFindings(from: string, to: string) {
           const checkInSeconds = timeToSeconds(row.check_in);
           const lateByClock = checkInSeconds !== null && checkInSeconds > limitSeconds;
           const lateByRecord = String(row.status ?? '').trim().toLowerCase() === 'late';
-          if (lateByClock || lateByRecord) entry.lateDates.push(day);
-          else entry.presentDates.push(day);
+          if (lateByClock || lateByRecord) {
+            entry.lateDates.push(day);
+            /* Keep the time itself. A manager asking "who was late and by how
+             * much" is asking for 14:56, not for the number 1. */
+            entry.lateTimes.push(`${day} ${prettyTime(row.check_in)}${lateByClock ? ` (${Math.round((checkInSeconds! - limitSeconds) / 60)} min after ${prettyTime(expected)} + ${grace})` : ''}`);
+          } else entry.presentDates.push(day);
         } else if (row.status === 'Absent') entry.missingDates.push(day);
         else if (row.check_in) entry.presentDates.push(day);
         else entry.missingDates.push(day);
@@ -207,12 +211,13 @@ async function attendanceFindings(from: string, to: string) {
    * person on approved leave has not failed to check in. */
   const notCheckedIn = people
     .filter((p) => p.missingCount > 0)
-    .map((p) => ({ name: p.name, dates: p.missingDates.slice(0, 5) }))
-    .slice(0, 15);
+    .sort((a, b) => b.missingCount - a.missingCount)
+    .slice(0, 15)
+    .map((p) => ({ name: p.name, missingCount: p.missingCount, dates: p.missingDates.slice(0, 5) }));
   const late = people
     .filter((p) => p.lateCount > 0)
-    .map((p) => ({ name: p.name, times: p.lateCount }))
-    .sort((a, b) => b.times - a.times)
+    .map((p) => ({ name: p.name, count: p.lateCount, times: p.lateTimes.slice(0, 5) }))
+    .sort((a, b) => b.count - a.count)
     .slice(0, 10);
 
   return {
@@ -295,8 +300,15 @@ export async function executeTool(name: string, args: Record<string, unknown>, s
             `- Missing check-in records: ${findings.totals.missing}`,
             `- Approved-leave days: ${findings.totals.onLeave}`,
             `- Present days: ${findings.totals.present}`,
-            `- Most late: ${latePeople.slice(0, 3).map((p) => `${p.name} (${p.lateCount}x)`).join(', ') || 'none'}`,
-            `- Most missing records: ${missingPeople.slice(0, 3).map((p) => `${p.name} (${p.missingCount}x)`).join(', ') || 'none'}`,
+            /* Names and clock times, in the summary itself. The model reads the
+             * summary far more reliably than it walks the nested data, and
+             * "who was late and by how much" is answerable only if the time is
+             * in front of it. */
+            latePeople.length
+              ? `- Late, with times: ${latePeople.slice(0, 6).map((p) => `${p.name} — ${p.lateTimes.join('; ')}`).join(' | ')}`
+              : '- Late, with times: nobody',
+            `- People with missing records: ${missingPeople.slice(0, 6).map((p) => `${p.name} (${p.missingCount})`).join(', ') || 'nobody'}`,
+            `- Interpretation: ${findings.interpretation}`,
           ].join('\n'),
           data: findings, scope: `all active employees, ${label}`,
         };
