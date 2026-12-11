@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { requirePermission } from '@/lib/auth';
 import { isPermissionError } from '@/lib/permissions';
 import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
+import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { canAttachAddress, recordMailActivity, safeEqual, MailConfigError, saveConnection } from '@/lib/mail/connections';
 import {
   PROVIDERS, baseUrl, exchangeCode, fetchProviderProfile, isMailProvider, redirectUri,
@@ -112,10 +113,31 @@ export async function GET(request: Request, context: { params: Promise<{ provide
         detail: 'The mailbox address is neither on this profile nor authorised by an administrator.',
         request,
       }).catch(() => undefined);
+      /* The old message told the person to "ask an administrator to authorise
+       * this mailbox" — and when that person WAS the administrator, it sent them
+       * looking for a setting that would not have helped. A second Gmail account
+       * cannot simply be added to a personal slot: the personal slot holds the
+       * address on your profile, one mailbox to one person. The place for a
+       * second, shared address is the official slot, which exists for exactly
+       * this and appears at the top of the Mail screen.
+       *
+       * So the message now names the route that actually works. */
       return fail(
         'identity',
-        `${profile.email} is not the address on your BKM profile, and no administrator has authorised it for you. Ask an administrator to authorise this mailbox, or connect the address on your profile.`,
+        `${profile.email} cannot be added as a personal mailbox: a personal mailbox must be the address on your own BKM profile, and yours is ${session.name}'s profile address. If this is a firm or shared mailbox, close this and use "Connect official Gmail" on the Mail screen instead — that is the slot for an address that is not your own, and as an administrator you can claim it. Otherwise ask an administrator to authorise this address for you.`,
       );
+    }
+
+    /* The official slot is a shared inbox, so the account that grants it is
+     * granting it to the firm. Without a row in mail_official_access the
+     * connection exists but no one can read it, and the person who just
+     * connected it sees an empty Mail screen and concludes it failed. */
+    if (slot === 'official') {
+      const admin = createSupabaseAdminClient();
+      if (admin) await admin.from('mail_official_access').upsert(
+        { profile_id: session.staffId, granted_at: new Date().toISOString(), revoked_at: null },
+        { onConflict: 'profile_id' },
+      ).then(() => undefined, () => undefined);
     }
 
     const connection = await saveConnection({
