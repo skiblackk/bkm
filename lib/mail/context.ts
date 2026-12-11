@@ -136,6 +136,7 @@ export async function mailContextFor(input: {
   for (const quotation of (quotations ?? []) as Array<Record<string, unknown>>) {
     documents.push({
       kind: 'quotation',
+      id: quotation.id ? String(quotation.id) : undefined,
       number: String(quotation.quotation_number ?? ''),
       clientName,
       service: String(quotation.service_type ?? ''),
@@ -158,6 +159,7 @@ export async function mailContextFor(input: {
     const overdue = invoice.due_date ? new Date(String(invoice.due_date)).getTime() < Date.now() && !/paid/i.test(String(invoice.status ?? '')) : false;
     documents.push({
       kind: 'invoice',
+      id: invoice.id ? String(invoice.id) : undefined,
       number: String(invoice.invoice_number ?? ''),
       clientName,
       service: 'Invoice',
@@ -217,6 +219,7 @@ export async function recentFirmDocuments(input: {
       const client = row.clients as { name?: string } | null;
       return {
         kind: 'invoice' as const,
+        id: row.id ? String(row.id) : undefined,
         number: String(row.invoice_number ?? ''),
         clientName: client?.name ?? '',
         service: 'Invoice',

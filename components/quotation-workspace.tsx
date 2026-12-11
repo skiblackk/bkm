@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight, Ban, Check, CheckCircle2, Clock3, Copy, Download, Eye, FileText,
-  Loader2, Mail, MessageCircle, Plus, ReceiptText, RefreshCw, Send, Trash2, X, XCircle,
+  Loader2, Mail, Plus, ReceiptText, RefreshCw, Send, Sparkles, Trash2, X, XCircle,
 } from 'lucide-react';
 import type { QuotationStatus, QuotationView } from '@/lib/quotation-types';
 import { STATUS_TONE } from '@/lib/quotation-types';
@@ -72,7 +72,7 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
   const [waPhone, setWaPhone] = useState('');
   const [waMessage, setWaMessage] = useState('');
   const [waLink, setWaLink] = useState('');
-  const [panel, setPanel] = useState<'none' | 'email' | 'whatsapp' | 'decision'>('none');
+  const [panel, setPanel] = useState<'none' | 'email' | 'decision'>('none');
   const [decidedBy, setDecidedBy] = useState('');
   const [decisionNote, setDecisionNote] = useState('');
 
@@ -275,6 +275,42 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
       setNotice({ tone: 'ok', text: `${number} PDF ${inline ? 'opened' : 'downloaded'}.` });
     } finally {
       setBusy(null);
+    }
+  };
+
+  /* Hand the document to the Mail Assistant.
+   *
+   * This is the cross-assistant handoff. The quotation already knows which
+   * client it belongs to and what it costs; what it has never had is a covering
+   * letter worth sending — the old "Fill prepared message" produced
+   * "Please find attached quotation QT-2026-1004" in a firm's name.
+   *
+   * So the draft is written by the assistant that reads the mail: it is given
+   * the document number, the client, the lines and the totals, and it writes the
+   * letter. Nothing is sent here — the draft lands in Gmail Drafts and in the
+   * mail workspace, and a person sends it.
+   */
+  const [handoff, setHandoff] = useState<{ busy: boolean; error: string; result: { draftId?: string; recipient?: string; subject?: string; text?: string; groundedIn?: string[]; qualityNotes?: string[] } | null }>({ busy: false, error: '', result: null });
+
+  const sendToMailAssistant = async () => {
+    if (!selected) return;
+    setHandoff({ busy: true, error: '', result: null });
+    try {
+      const response = await fetch('/api/mail/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'quotation',
+          documentNumber: selected.number,
+          goal: `Present quotation ${selected.number} to ${selected.clientName} and ask for a decision.`,
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The mail assistant could not draft the covering email.');
+      setHandoff({ busy: false, error: '', result: payload });
+      setPanel('none');
+    } catch (caught) {
+      setHandoff({ busy: false, error: caught instanceof Error ? caught.message : 'The mail assistant could not draft the covering email.', result: null });
     }
   };
 
@@ -519,11 +555,8 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
                     {busy === 'issue' ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />} Issue quotation
                   </button>
                 ) : null}
-                <button onClick={() => setPanel(panel === 'email' ? 'none' : 'email')} disabled={selected.status === 'Draft'} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy hover:border-gold disabled:opacity-40">
-                  <Mail size={13} /> Email
-                </button>
-                <button onClick={() => setPanel(panel === 'whatsapp' ? 'none' : 'whatsapp')} disabled={selected.status === 'Draft'} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy hover:border-gold disabled:opacity-40">
-                  <MessageCircle size={13} /> WhatsApp
+                <button onClick={() => void sendToMailAssistant()} disabled={selected.status === 'Draft' || handoff.busy} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy hover:border-gold disabled:opacity-40">
+                  {handoff.busy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} Draft in Mail Assistant
                 </button>
                 <button onClick={() => { if (!selected.shareUrl) { setNotice({ tone: 'warn', text: 'This deployment has no public URL configured, so a client link cannot be built yet.' }); return; } void navigator.clipboard.writeText(selected.shareUrl); setNotice({ tone: 'ok', text: 'Client link copied. Opening it marks the quotation Viewed.' }); }} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy hover:border-gold">
                   <Copy size={13} /> Link
@@ -556,6 +589,35 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
               </div>
 
               {/* email panel */}
+              {handoff.result || handoff.error ? (
+                <div className={`border-b px-5 py-4 ${handoff.error ? 'border-red-200 bg-red-50' : 'border-emerald-200 bg-emerald-50'}`}>
+                  {handoff.error ? (
+                    <>
+                      <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-red-700">Mail assistant</div>
+                      <p className="mt-1.5 text-xs leading-5 text-red-800">{handoff.error}</p>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-emerald-800">Drafted for {handoff.result?.recipient ?? 'the client'}</div>
+                        <button type="button" onClick={() => setHandoff({ busy: false, error: '', result: null })} className="text-[11px] font-semibold text-emerald-800 hover:underline">Dismiss</button>
+                      </div>
+                      {handoff.result?.subject && <div className="mt-1.5 text-xs font-semibold text-navy">{handoff.result.subject}</div>}
+                      {handoff.result?.text && (
+                        <p className="mt-2 max-h-[220px] overflow-y-auto whitespace-pre-line rounded-md border border-emerald-200 bg-white p-3 text-[11.5px] leading-5 text-slate-700">{handoff.result.text}</p>
+                      )}
+                      {handoff.result?.groundedIn?.length ? (
+                        <div className="mt-2 text-[10px] leading-4 text-emerald-900/80">Written from: {handoff.result.groundedIn.slice(0, 3).join(' · ')}</div>
+                      ) : null}
+                      <a href="/mail" className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-navy px-3 py-2 text-[11px] font-bold text-white hover:bg-navy-deep">
+                        Open it in the mail workspace <ArrowRight size={12} />
+                      </a>
+                      <p className="mt-2 text-[10px] leading-4 text-emerald-900/70">Nothing has been sent. The draft is waiting for you to read and send it.</p>
+                    </>
+                  )}
+                </div>
+              ) : null}
+
               {panel === 'email' ? (
                 <div className="border-b border-line px-5 py-4">
                   <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-gold">Send by email</div>
@@ -573,26 +635,6 @@ export default function QuotationWorkspace({ clients }: { clients: ClientOption[
                 </div>
               ) : null}
 
-              {/* whatsapp panel */}
-              {panel === 'whatsapp' ? (
-                <div className="border-b border-line px-5 py-4">
-                  <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-gold">Share by WhatsApp</div>
-                  <div className="mt-2 space-y-2">
-                    <input value={waPhone} onChange={(event) => setWaPhone(event.target.value)} placeholder="+254 7xx xxx xxx" className="field" />
-                    <textarea value={waMessage} onChange={(event) => setWaMessage(event.target.value)} placeholder="Leave blank to use the prepared message." className="field min-h-[80px]" />
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <button onClick={() => void startWhatsapp()} disabled={busy !== null} className="flex items-center gap-1.5 rounded-md bg-[#1faa53] px-3 py-2 text-[11px] font-bold text-white hover:bg-[#188f45] disabled:opacity-50">
-                      {busy === 'whatsapp' ? <Loader2 size={13} className="animate-spin" /> : <MessageCircle size={13} />} Open WhatsApp
-                    </button>
-                    <button onClick={() => void downloadPdf(selected)} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-3 py-2 text-[11px] font-bold text-navy hover:border-gold">
-                      <Download size={13} /> Download PDF to attach
-                    </button>
-                    {waLink ? <a href={waLink} target="_blank" rel="noopener noreferrer" className="text-[11px] font-semibold text-teal-700 underline">Reopen WhatsApp</a> : null}
-                  </div>
-                  <p className="mt-2 text-[10px] leading-4 text-slate-400">WhatsApp opens with the client number and message filled in. Attach the downloaded PDF in the chat — WhatsApp cannot attach a file from a link.</p>
-                </div>
-              ) : null}
 
               {/* decision panel */}
               {panel === 'decision' ? (

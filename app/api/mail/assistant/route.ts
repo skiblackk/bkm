@@ -7,6 +7,7 @@ import { getMessageBody, createDraft, MailProviderError } from '@/lib/mail/gmail
 import { summariseMessage, readMessage, writeDraft, resolveAddressee, AssistantUnavailable, type FirmDocument } from '@/lib/mail/assistant';
 import { mailContextFor, recentFirmDocuments } from '@/lib/mail/context';
 import { attachmentPrompt, readAttachments } from '@/lib/mail/attachments';
+import { renderStoredPdf } from '@/lib/quotation-service';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 
 export const runtime = 'nodejs';
@@ -367,6 +368,8 @@ export async function POST(request: Request) {
      */
     let readback;
     let documentsForWriter;
+    /** The quotation or invoice this covering letter presents, if any. */
+    let presentedDocument: { id: string; number: string } | null = null;
 
     if (kind === 'reply') {
       const reading = await readMessage({
@@ -392,6 +395,7 @@ export async function POST(request: Request) {
       const wanted = String(body.documentNumber ?? '').trim();
       const picked = wanted ? register.find((doc) => doc.number === wanted) ?? null : null;
       const match = picked ?? pickDocument({ documents: register, kind, goal, scopeNotes });
+      if (match?.id) presentedDocument = { id: match.id, number: match.number };
       if (!match) {
         return NextResponse.json(
           {
@@ -470,6 +474,30 @@ export async function POST(request: Request) {
 
     const replySubject = /^re:/i.test(draft.subject) ? draft.subject : `Re: ${draft.subject}`;
 
+    /* A covering letter whose whole purpose is to present a document must
+     * actually carry it. The document is rendered from our own register, never
+     * from anything the model wrote, and it is attached to the draft only —
+     * still nothing leaves the building until a person sends it. */
+    let attachments: Array<{ filename: string; mimeType: string; content: Buffer }> = [];
+    let attachmentNote = '';
+    if (kind !== 'reply' && presentedDocument) {
+      try {
+        const rendered = await renderStoredPdf(presentedDocument.id, sessionName);
+        attachments = [{
+          filename: rendered.filename,
+          mimeType: 'application/pdf',
+          content: rendered.buffer,
+        }];
+        attachmentNote = ` ${rendered.filename} is attached.`;
+      } catch (attachError) {
+        // Say so rather than let the letter claim something is enclosed when it
+        // is not. A covering letter promising an attachment that is missing is
+        // exactly the sort of thing that makes a firm look careless.
+        attachmentNote = ' The document could not be rendered, so nothing is attached yet — open it in Quotations, download the PDF, and attach it before sending.';
+        console.error('covering-letter attachment failed', attachError);
+      }
+    }
+
     const saved = await createDraft({
       provider: connection.provider,
       accessToken: token.accessToken,
@@ -479,6 +507,7 @@ export async function POST(request: Request) {
         subject: kind === 'reply' ? replySubject : draft.subject,
         text: draft.text,
         html: draft.html,
+        ...(attachments.length ? { attachments } : {}),
       },
     });
 
@@ -541,9 +570,10 @@ export async function POST(request: Request) {
       // The thread facts the send route needs. Passing the Gmail id lets the
       // provider thread the reply; it must never be mistaken for the row uuid.
       thread: { inReplyTo: null, providerThreadId: saved.threadId },
-      note: sendAllowed
+      attachments: attachments.map((item) => item.filename),
+      note: (sendAllowed
         ? 'Saved to your Gmail Drafts. Read it, then send it when you are happy with it.'
-        : 'Saved to your Gmail Drafts. Your account is not permitted to send from BKM Mail, so it can be sent from Gmail itself.',
+        : 'Saved to your Gmail Drafts. Your account is not permitted to send from BKM Mail, so it can be sent from Gmail itself.') + attachmentNote,
     });
   } catch (error) {
     if (isPermissionError(error)) {

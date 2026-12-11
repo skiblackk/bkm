@@ -473,6 +473,15 @@ export type OutgoingMail = {
   /** RFC 5322 Message-ID being replied to, so the provider threads it. */
   inReplyTo?: string | null;
   references?: string | null;
+  /**
+   * Files to carry with the message.
+   *
+   * The quotation and invoice covering letters are written by the mail
+   * assistant but the document itself was produced by the work assistant, so
+   * the two have to arrive together — a covering letter that says "please find
+   * attached" and carries nothing is worse than no letter.
+   */
+  attachments?: Array<{ filename: string; mimeType: string; content: Buffer }>;
 };
 
 /** A header value may not contain a newline: that is how header injection works. */
@@ -499,7 +508,8 @@ function base64url(input: string): string {
  * HTML alternatives, and headers that cannot be injected into.
  */
 export function buildMimeMessage(input: OutgoingMail, from: { name: string | null; address: string }): string {
-  const boundary = `bkm_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  const mixedBoundary = `bkm_mixed_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  const altBoundary = `bkm_alt_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
   const lines: string[] = [];
 
   lines.push(`From: ${from.name ? `"${cleanHeader(from.name)}" ` : ''}${cleanHeader(from.address)}`);
@@ -512,27 +522,62 @@ export function buildMimeMessage(input: OutgoingMail, from: { name: string | nul
   if (input.inReplyTo) lines.push(`In-Reply-To: ${cleanHeader(input.inReplyTo)}`);
   if (input.references) lines.push(`References: ${cleanHeader(input.references)}`);
 
-  if (input.html) {
-    lines.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
-    lines.push('');
-    lines.push(`--${boundary}`);
-    lines.push('Content-Type: text/plain; charset="UTF-8"');
-    lines.push('Content-Transfer-Encoding: base64');
-    lines.push('');
-    lines.push(Buffer.from(input.text, 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n'));
-    lines.push(`--${boundary}`);
-    lines.push('Content-Type: text/html; charset="UTF-8"');
-    lines.push('Content-Transfer-Encoding: base64');
-    lines.push('');
-    lines.push(Buffer.from(input.html, 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n'));
-    lines.push(`--${boundary}--`);
-  } else {
-    lines.push('Content-Type: text/plain; charset="UTF-8"');
-    lines.push('Content-Transfer-Encoding: base64');
-    lines.push('');
-    lines.push(Buffer.from(input.text, 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n'));
+  const wrap = (value: string) => Buffer.from(value, 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n');
+
+  /** The text/HTML alternative — the part a person reads. */
+  const bodyPart = (): string[] => {
+    const parts: string[] = [];
+    if (input.html) {
+      parts.push(`Content-Type: multipart/alternative; boundary="${altBoundary}"`);
+      parts.push('');
+      parts.push(`--${altBoundary}`);
+      parts.push('Content-Type: text/plain; charset="UTF-8"');
+      parts.push('Content-Transfer-Encoding: base64');
+      parts.push('');
+      parts.push(wrap(input.text));
+      parts.push(`--${altBoundary}`);
+      parts.push('Content-Type: text/html; charset="UTF-8"');
+      parts.push('Content-Transfer-Encoding: base64');
+      parts.push('');
+      parts.push(wrap(input.html));
+      parts.push(`--${altBoundary}--`);
+    } else {
+      parts.push('Content-Type: text/plain; charset="UTF-8"');
+      parts.push('Content-Transfer-Encoding: base64');
+      parts.push('');
+      parts.push(wrap(input.text));
+    }
+    return parts;
+  };
+
+  const attachments = input.attachments ?? [];
+
+  if (!attachments.length) {
+    // No files: keep the message exactly as it was before, so nothing that
+    // already worked changes shape.
+    lines.push(...bodyPart());
+    return lines.join('\r\n');
   }
 
+  /* With files the whole message nests inside multipart/mixed: the readable
+   * body first, then one part per attachment. Filenames are stripped of quotes
+   * and newlines for the same reason headers are — a filename is user data. */
+  lines.push(`Content-Type: multipart/mixed; boundary="${mixedBoundary}"`);
+  lines.push('');
+  lines.push(`--${mixedBoundary}`);
+  lines.push(...bodyPart());
+
+  for (const file of attachments) {
+    const safeName = cleanHeader(file.filename).replace(/["\\]/g, '');
+    lines.push(`--${mixedBoundary}`);
+    lines.push(`Content-Type: ${cleanHeader(file.mimeType || 'application/octet-stream')}; name="${safeName}"`);
+    lines.push('Content-Transfer-Encoding: base64');
+    lines.push(`Content-Disposition: attachment; filename="${safeName}"`);
+    lines.push('');
+    lines.push(file.content.toString('base64').replace(/(.{76})/g, '$1\r\n'));
+  }
+
+  lines.push(`--${mixedBoundary}--`);
   return lines.join('\r\n');
 }
 

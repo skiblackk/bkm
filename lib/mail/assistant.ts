@@ -81,6 +81,8 @@ export type ClientFact = { label: string; value: string };
 /** A quotation or invoice the firm has already issued, for reuse in a draft. */
 export type FirmDocument = {
   kind: 'quotation' | 'invoice';
+  /** The register row. Needed to render the PDF for a covering letter. */
+  id?: string;
   number: string;
   clientName: string;
   service: string;
