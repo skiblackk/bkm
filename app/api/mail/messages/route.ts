@@ -62,6 +62,15 @@ function toApiMessage(message: StoredMessage, verdicts: Map<string, Verdict>) {
     subject: message.subject,
     from: message.fromName ?? message.fromAddress,
     fromAddress: message.fromAddress,
+    /* The provider's display name, kept separate from the address.
+     *
+     * It was stored (mail_messages.from_name has held "John at Taskade",
+     * "Kilifi Salt Works" and every other sender name since the table was
+     * created) and then dropped here, so the assistant had only
+     * "updates@taskade.com" to work from and addressed the reply to the
+     * capitalised domain. A letter that opens "Dear Taskade" is what that looks
+     * like from the client's side. */
+    fromName: message.fromName,
     to: message.toAddresses,
     snippet: message.snippet,
     isUnread: message.isUnread,
