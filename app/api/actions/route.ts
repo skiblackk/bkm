@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createClient, updateClient, createQuotation, createReport, createTask, updateTask, deleteTask, addTaskComment, setClientRelationship, setClientLogo, addServiceCharge, recordClientPayment, issueReceipt } from '@/lib/data-access';
+import { createClient, updateClient, createQuotation, createReport, createTask, updateTask, deleteTask, addTaskComment, addEngagementHandover, listEngagementHandovers, findDuplicateClients, createEngagement, setClientRelationship, setClientLogo, addServiceCharge, recordClientPayment, issueReceipt } from '@/lib/data-access';
 import { z } from 'zod';
 import { getDemoSession, requirePermission } from '@/lib/auth';
 import { isPermissionError } from '@/lib/permissions';
@@ -43,6 +43,26 @@ const actionSchema = z.discriminatedUnion('action', [
   }),
   z.object({ action: z.literal('deleteTask'), taskId: z.string().uuid() }),
   z.object({ action: z.literal('addTaskComment'), taskId: z.string().uuid(), body: z.string().trim().min(1).max(4000) }),
+  z.object({
+    action: z.literal('addEngagementHandover'),
+    engagementId: z.string().uuid(),
+    toStaffId: z.string().uuid().nullish(),
+    workDone: z.string().trim().min(3, 'Say what has been done so far.').max(4000),
+    workRemaining: z.string().max(4000).optional(),
+    waitingOn: z.string().max(2000).optional(),
+    progress: z.number().int().min(0).max(100),
+    status: z.string().trim().min(1).max(60),
+  }),
+  z.object({
+    action: z.literal('createEngagement'),
+    clientId: z.string().uuid(),
+    name: z.string().trim().min(3, 'Give the engagement a name.').max(160),
+    serviceType: z.string().trim().min(2).max(80),
+    periodLabel: z.string().trim().max(60).optional(),
+    managerId: z.string().uuid().nullish(),
+    deadline: z.string().trim().min(8, 'A deadline is required.'),
+  }),
+  z.object({ action: z.literal('checkDuplicateClient'), name: z.string().trim().min(2).max(200), contactEmail: z.string().trim().optional() }),
   z.object({ action: z.literal('createClient'), ...clientFields }),
   z.object({ action: z.literal('updateClient'), clientId: z.string().uuid(), ...clientFields }),
   z.object({
@@ -174,6 +194,9 @@ export async function POST(request: Request) {
       updateTask: 'edit_own_tasks',
       deleteTask: 'delete_own_tasks',
       addTaskComment: 'comment_on_tasks',
+      addEngagementHandover: 'manage_clients',
+      createEngagement: 'manage_clients',
+      checkDuplicateClient: 'manage_clients',
     };
     const actionSession = await requirePermission(
       CLIENT_PERMISSION.has(input.action)
@@ -216,6 +239,39 @@ export async function POST(request: Request) {
     if (input.action === 'addTaskComment') {
       const snapshot = await addTaskComment(input.taskId, input.body, actor);
       return NextResponse.json({ snapshot, message: 'Comment added.' });
+    }
+    if (input.action === 'addEngagementHandover') {
+      const snapshot = await addEngagementHandover(
+        {
+          engagementId: input.engagementId,
+          toStaffId: input.toStaffId ?? null,
+          workDone: input.workDone,
+          workRemaining: input.workRemaining,
+          waitingOn: input.waitingOn,
+          progress: input.progress,
+          status: input.status,
+        },
+        actor,
+      );
+      return NextResponse.json({ snapshot, message: input.toStaffId ? 'Handover recorded. The next person has the file.' : 'Progress recorded.' });
+    }
+    if (input.action === 'createEngagement') {
+      const snapshot = await createEngagement(
+        {
+          clientId: input.clientId,
+          name: input.name,
+          serviceType: input.serviceType,
+          periodLabel: input.periodLabel ?? '',
+          managerId: input.managerId ?? null,
+          deadline: input.deadline,
+        },
+        actor,
+      );
+      return NextResponse.json({ snapshot, message: 'Engagement opened.' });
+    }
+    if (input.action === 'checkDuplicateClient') {
+      const duplicates = await findDuplicateClients(input.name, input.contactEmail ?? '');
+      return NextResponse.json({ duplicates });
     }
     if (input.action === 'createClient') {
       const snapshot = await createClient(input, actor);

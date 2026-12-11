@@ -53,6 +53,18 @@ export type ReadbackOfMessage = {
   /** True when the message is routine enough that a short reply is the right answer. */
   isRoutine: boolean;
   /**
+   * How the reply should open, decided from evidence rather than inferred.
+   *
+   * The assistant used to greet every client "Dear Joshua" — the Managing
+   * Partner's own name — because the sender's name was never passed to the
+   * writer and the only name in the prompt was the signature. A greeting is not
+   * a stylistic choice; it is a fact about who wrote to us, and it is settled
+   * here, in code, before a word of prose is generated.
+   */
+  greeting: string;
+  /** Who we are replying to, in the form a person would use. */
+  addressee: string;
+  /**
    * Things that do not agree with each other: a date in the covering line
    * against a date on the invoice, an amount against a schedule.
    *
@@ -381,6 +393,18 @@ export async function readMessage(input: {
     dontGuess: Array.isArray(data.dontGuess) ? data.dontGuess.map(String).slice(0, 6) : [],
     isRoutine: data.isRoutine === true,
     discrepancies: Array.isArray(data.discrepancies) ? data.discrepancies.map(String).slice(0, 5) : [],
+    // Decided in code, from evidence, never generated: see resolveAddressee.
+    ...(() => {
+      const who = resolveAddressee({
+        fromName: input.fromName,
+        fromAddress: input.fromAddress,
+        body: input.body,
+        knownContacts: (input.clientContext ?? [])
+          .filter((fact) => /writing to us|contact/i.test(fact.label))
+          .map((fact) => fact.value.replace(/^.*?of\s+/i, '').split(/[·,]/)[0]),
+      });
+      return { greeting: who.greeting, addressee: who.addressee };
+    })(),
   };
   return { readback, model };
 }
@@ -494,6 +518,7 @@ export async function writeDraft(input: {
       `WHAT YOU UNDERSTOOD: ${input.readback.theyWant}`,
       input.readback.mustAddress.length ? `A complete reply must cover:\n${input.readback.mustAddress.map((line) => `- ${line}`).join('\n')}` : '',
       input.readback.establishedFacts.length ? `Facts established from the message and attachments:\n${input.readback.establishedFacts.map((line) => `- ${line}`).join('\n')}` : '',
+      `OPEN THE LETTER WITH THIS EXACT LINE, THEN A BLANK LINE:\n${input.readback.greeting}\n(The person who wrote to us is ${input.readback.addressee}. Do not substitute another name — especially not the sender's own.)`,
       input.readback.dontGuess.length ? `DO NOT INVENT (not stated anywhere):\n${input.readback.dontGuess.map((line) => `- ${line}`).join('\n')}` : '',
       input.readback.discrepancies.length
         ? `\nSOMETHING DOES NOT ADD UP — raise it in the reply, courteously and specifically, and ask which value applies. Do not silently pick one:\n${input.readback.discrepancies.map((line) => `- ${line}`).join('\n')}`
@@ -526,7 +551,7 @@ export async function writeDraft(input: {
    * still fails, the draft is returned with the fault attached rather than
    * silently sent out in that state.
    */
-  let quality: string[] = assessDraft(text, input.senderName);
+  let quality: string[] = assessDraft(text, input.senderName, input.readback.greeting);
   if (quality.length) {
     try {
       const repaired = await askJson<{ subject: string; body: string }>({
@@ -549,14 +574,14 @@ export async function writeDraft(input: {
         maxTokens: 1600,
       });
       const repairedText = tidyBody(String(repaired.data.body ?? ''));
-      const repairedQuality = repairedText ? assessDraft(repairedText, input.senderName) : quality;
+      const repairedQuality = repairedText ? assessDraft(repairedText, input.senderName, input.readback.greeting) : quality;
       if (repairedText && repairedQuality.length < quality.length) {
         text = input.senderName
           ? repairedText
               .replace(/\[\s*(your\s*)?name\s*\]/gi, input.senderName)
               .replace(/\[\s*(your\s*)?(company|firm|organisation|organization)\s*\]/gi, 'BenKim Associates')
           : repairedText;
-        quality = assessDraft(text, input.senderName);
+        quality = assessDraft(text, input.senderName, input.readback.greeting);
       }
     } catch {
       // A failed repair keeps the original draft and its known faults. Losing the
@@ -601,6 +626,98 @@ export async function writeDraft(input: {
   };
 }
 
+
+/**
+ * How to greet the person who wrote to us.
+ *
+ * This is settled in code, not left to the model, because the model has exactly
+ * one name in front of it — the one signing the letter — and it reached for that
+ * every time. Every client got "Dear Joshua", which is wrong in a way that makes
+ * a firm look like a mail-merge, and wrong in a way no amount of prompt wording
+ * fixed reliably.
+ *
+ * The order of evidence is deliberate:
+ *
+ *   1. The display name the provider gave us. Gmail does not guess it.
+ *   2. The client contact we hold for that exact address.
+ *   3. The name they signed with inside the message body.
+ *   4. "Sir or Madam", which is at least honest about not knowing.
+ *
+ * What is never used: the recipient's own name. That is the bug.
+ */
+export function resolveAddressee(input: {
+  fromName?: string | null;
+  fromAddress?: string | null;
+  body?: string | null;
+  knownContacts?: string[];
+}): { greeting: string; addressee: string; source: string } {
+  const clean = (value: string) =>
+    value
+      .replace(/^["']|["']$/g, '')
+      .replace(/\s+/g, ' ')
+      // Titles and decorations a display name often carries.
+      .replace(/\b(via|through)\s+.+$/i, '')
+      .trim();
+
+  const usable = (value: string | null | undefined): string | null => {
+    if (!value) return null;
+    const name = clean(value);
+    if (name.length < 2 || name.length > 60) return null;
+    if (/@/.test(name)) return null;                       // it is an address
+    if (/^(no[-\s]?reply|do[-\s]?not[-\s]?reply|notifications?|support|info|admin|hello|team|sales|billing|accounts?|mailer|noreply)$/i.test(name)) return null;
+    if (/\d{3,}/.test(name)) return null;                   // order numbers, not people
+    return name;
+  };
+
+  const firstNameOf = (name: string) => {
+    // "MUTUA, Benjamin" → Benjamin. "benjamin.mutua" → Benjamin.
+    const words = name
+      .replace(/,.*$/, '')
+      .split(/[\s._-]+/)
+      .filter((word) => /[a-z]/i.test(word));
+    const first = words[0] ?? name;
+    return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
+  };
+
+  const display = usable(input.fromName);
+  if (display) {
+    const first = firstNameOf(display);
+    return { greeting: `Dear ${first},`, addressee: first, source: 'the sender\'s display name' };
+  }
+
+  const known = (input.knownContacts ?? []).map((name) => usable(name)).find(Boolean);
+  if (known) {
+    const first = firstNameOf(known);
+    return { greeting: `Dear ${first},`, addressee: first, source: 'the client contact on file' };
+  }
+
+  /* The sign-off inside the message. People sign their mail far more often than
+   * they set a display name, and "Dear Benjamin," from a body that ends
+   * "Regards, Benjamin Mutua" is better than "Dear Sir or Madam,". */
+  const body = input.body ?? '';
+  const signOff = body.match(/(?:^|\n)\s*(?:kind regards|best regards|regards|sincerely|many thanks|thanks|best|yours\s+\w+)\s*[,.]?\s*\n+([A-Z][a-zA-Z'’.-]+(?:\s+[A-Z][a-zA-Z'’.-]+){0,2})\s*$/im);
+  const signed = usable(signOff?.[1] ?? null);
+  if (signed) {
+    const first = firstNameOf(signed);
+    return { greeting: `Dear ${first},`, addressee: first, source: 'the signature in their message' };
+  }
+
+  // Address as a last clue: benjamin.mutua@… gives a usable first name.
+  const local = (input.fromAddress ?? '').split('@')[0] ?? '';
+  if (/^[a-z]+[._-][a-z]+$/i.test(local)) {
+    const first = firstNameOf(local);
+    if (first.length > 2) {
+      return { greeting: `Dear ${first},`, addressee: first, source: 'the name in their address' };
+    }
+  }
+
+  return {
+    greeting: 'Dear Sir or Madam,',
+    addressee: 'Sir or Madam',
+    source: 'nothing — no name was available, so it said so rather than guessing',
+  };
+}
+
 /**
  * Length guidance that changes the ask, not just the tone.
  *
@@ -611,7 +728,7 @@ export async function writeDraft(input: {
  */
 function lengthNote(isRoutine: boolean): string {
   return isRoutine
-    ? '9. This one is routine, so keep the body to two or three sentences — but it is still a letter to a client: greet them by name and sign off properly. Brevity is not abruptness.'
+    ? '9. This one is routine, so keep the body to two or three sentences — but it is still a letter to a client: open with the exact greeting supplied below and sign off properly. Brevity is not abruptness.'
     : '9. This one carries weight. Give it the room it needs, but earn every sentence.';
 }
 
@@ -623,7 +740,7 @@ function lengthNote(isRoutine: boolean): string {
  * from a system rather than a person. This is the cheap deterministic check; a
  * failure is repaired once, with the specific fault named.
  */
-export function assessDraft(text: string, senderName: string): string[] {
+export function assessDraft(text: string, senderName: string, expectedGreeting?: string): string[] {
   const problems: string[] = [];
   const trimmed = text.trim();
   if (!trimmed) return ['The draft was empty.'];
@@ -631,7 +748,27 @@ export function assessDraft(text: string, senderName: string): string[] {
   const firstLine = trimmed.split('\n')[0]?.trim() ?? '';
   const hasGreeting = /^(dear|hello|hi|good (morning|afternoon|evening))\b/i.test(firstLine)
     || /^[A-Z][a-z]+[,;:]?$/.test(firstLine);
-  if (!hasGreeting) problems.push('It does not open with a greeting such as "Dear Joshua,".');
+  const greeting = expectedGreeting;
+  if (!hasGreeting) problems.push('It does not open with a greeting such as "Dear Benjamin,".');
+
+  /* The reported bug, made impossible to ship again.
+   *
+   * Every reply opened "Dear Joshua" — the name of the person sending it — because
+   * the sender's name was never in the prompt. If the letter greets the person
+   * signing it, that is not a style problem, it is addressed to the wrong human. */
+  if (hasGreeting) {
+    const greeted = firstLine.replace(/^(dear|hello|hi)\s+/i, '').replace(/[,;:].*$/, '').trim().toLowerCase();
+    const signing = senderName.split(/\s+/)[0]?.toLowerCase() ?? '';
+    if (greeted && signing && (greeted === signing || greeted === senderName.toLowerCase())) {
+      problems.push(`It is addressed to ${senderName} — the person sending it. It must greet the client who wrote to us.`);
+    }
+    if (greeting) {
+      const wanted = greeting.replace(/^(dear|hello|hi)\s+/i, '').replace(/[,;:].*$/, '').trim().toLowerCase();
+      if (wanted && greeted !== wanted && !greeted.startsWith(wanted.split(' ')[0])) {
+        problems.push(`It opens "${firstLine}" but the person who wrote to us is ${wanted}. Use: ${greeting}`);
+      }
+    }
+  }
 
   const lastLines = trimmed.split('\n').slice(-4).join('\n');
   const surname = senderName.split(/\s+/).slice(-1)[0] ?? senderName;

@@ -378,7 +378,7 @@ export async function runTriageSweep(input: { now?: Date; connectionId?: string;
              * acknowledgement that makes people stop opening drafts.
              */
             const threadEntry = {
-              from: body.fromAddress ?? 'unknown',
+              from: body.fromName ? `${body.fromName} <${body.fromAddress ?? ''}>` : (body.fromAddress ?? 'unknown'),
               to: resolved.emailAddress,
               subject: body.subject,
               date: body.sentAt ?? null,
@@ -386,7 +386,8 @@ export async function runTriageSweep(input: { now?: Date; connectionId?: string;
             };
             const reading = await readMessage({
               subject: body.subject,
-              fromName: null,
+              // The provider's display name, which was being dropped here too.
+              fromName: body.fromName ?? null,
               fromAddress: body.fromAddress ?? null,
               receivedAt: body.sentAt ?? null,
               body: threadEntry.body,

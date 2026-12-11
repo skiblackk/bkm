@@ -80,7 +80,10 @@ export function IdleLock({ session, onUnlock, onSignOut }: {
 }
 
 const ACTIVITY_EVENTS: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
-const IDLE_MS = 2 * 60 * 1000;
+/* Five minutes, and stillness is measured properly. Two minutes meant the screen
+ * went dark while somebody was reading an email or thinking through a posting —
+ * work that involves no pointer movement at all. */
+const IDLE_MS = 5 * 60 * 1000;
 
 /**
  * Watches for stillness and locks. Activity *before* the lock only resets the

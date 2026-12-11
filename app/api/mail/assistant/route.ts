@@ -4,7 +4,7 @@ import { isPermissionError } from '@/lib/permissions';
 import { getConnection, readRefreshToken, recordMailActivity } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { getMessageBody, createDraft, MailProviderError } from '@/lib/mail/gmail';
-import { summariseMessage, readMessage, writeDraft, AssistantUnavailable, type FirmDocument } from '@/lib/mail/assistant';
+import { summariseMessage, readMessage, writeDraft, resolveAddressee, AssistantUnavailable, type FirmDocument } from '@/lib/mail/assistant';
 import { mailContextFor, recentFirmDocuments } from '@/lib/mail/context';
 import { attachmentPrompt, readAttachments } from '@/lib/mail/attachments';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
@@ -268,6 +268,11 @@ export async function POST(request: Request) {
     const messageId = String(body.messageId ?? '').trim();
     /** The subject of the message being answered, for the notification text. */
     let sourceSubject = '';
+    /* Who wrote to us, kept for the greeting.
+     *
+     * `getMessageBody` has this on every message and it was being dropped here —
+     * the one fact needed to address a reply correctly. */
+    let senderName: string | null = null;
     if (messageId) {
       const message = await getMessageBody({
         provider: connection.provider,
@@ -292,6 +297,7 @@ export async function POST(request: Request) {
       const draftAttachmentText = attachmentPrompt(draftRead.digests, draftRead.skipped);
 
       sourceSubject = message.subject ?? '';
+      senderName = message.fromName ?? null;
       thread.push({
         from: message.fromAddress ?? 'unknown',
         to: message.toAddresses.join(', '),
@@ -365,7 +371,9 @@ export async function POST(request: Request) {
     if (kind === 'reply') {
       const reading = await readMessage({
         subject: thread[0]?.subject ?? null,
-        fromName: null,
+        // The name the provider gave us, not null. Sending null here is what
+        // made every reply open "Dear Joshua".
+        fromName: senderName,
         fromAddress: thread[0]?.from ?? null,
         receivedAt: thread[0]?.date ?? null,
         body: thread.map((entry) => entry.body).join('\n\n'),
@@ -415,6 +423,12 @@ export async function POST(request: Request) {
         dontGuess: ['Do not compute, round or restate any figure that is not in the document block.'],
         isRoutine: false,
         discrepancies: [],
+        // A covering letter is addressed to the document's client, whose name we
+        // hold in the register — the one case where we know it for certain.
+        ...(() => {
+          const who = resolveAddressee({ fromName: match.clientName, knownContacts: [match.clientName] });
+          return { greeting: who.greeting, addressee: who.addressee };
+        })(),
       };
       documentsForWriter = [match];
     }

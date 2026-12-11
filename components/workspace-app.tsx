@@ -116,7 +116,6 @@ const navItems: NavItem[] = [
   { id: 'tasks', label: 'Tasks', icon: LayoutList, permission: 'manage_tasks' },
   { id: 'staff', label: 'Staff', icon: UsersRound, permission: 'manage_tasks' },
   { id: 'quotations', label: 'Quotations', icon: FileText, permission: 'manage_clients' },
-  { id: 'reports', label: 'Reports', icon: FileCheck2, permission: 'view_finance' },
   { id: 'documents', label: 'Documents', icon: FileText, permission: 'manage_documents' },
   { id: 'assistant', label: 'Work assistant', icon: MessageSquareText, permission: 'use_assistant', hint: 'Ask about the firm\u2019s work' },
   { id: 'agent', label: 'Register agent', icon: Bot, permission: 'manage_clients', hint: 'Files clients and suppliers' },
@@ -138,11 +137,16 @@ const navItems: NavItem[] = [
  * each person actually uses.
  */
 const navGroups: { id: string; label: string; icon: typeof Home; items: Array<View | 'admin'>; defaultOpen?: boolean }[] = [
-  { id: 'delivery', label: 'Delivery', icon: LayoutList, items: ['tasks', 'engagements', 'quotations'], defaultOpen: true },
-  { id: 'clients', label: 'Clients', icon: BriefcaseBusiness, items: ['clients', 'documents'], defaultOpen: true },
+  // Five groups became four, and each one is now a question somebody asks.
+  // "Reports" was a generator for a draft preview nobody could find a use for —
+  // it has been removed outright, from the rail and from the router below.
+  { id: 'delivery', label: 'Work', icon: LayoutList, items: ['tasks', 'engagements'], defaultOpen: true },
+  { id: 'clients', label: 'Clients', icon: BriefcaseBusiness, items: ['clients'], defaultOpen: true },
+  // Quotations and Documents were stranded in Delivery and Clients. Both are
+  // the firm's money and its paperwork, which is one place: Finance.
+  { id: 'finance', label: 'Finance', icon: FileCheck2, items: ['quotations', 'documents'], defaultOpen: true },
   { id: 'ai', label: 'AI workspace', icon: Sparkles, items: ['mail', 'assistant', 'agent'], defaultOpen: true },
   { id: 'people', label: 'People', icon: Users, items: ['staff', 'messages'] },
-  { id: 'insight', label: 'Reports & finance', icon: FileCheck2, items: ['reports'] },
 ];
 
 const taskStatuses: TaskStatus[] = ['Not Started', 'In Progress', 'Blocked', 'Submitted', 'Under Review', 'Completed'];
@@ -365,10 +369,33 @@ function ClientsView({ data, onNavigate, refresh }: { data: DemoSnapshot; onNavi
   const update = (key: keyof typeof form, value: string) => setForm((current) => ({ ...current, [key]: value }));
   const emptyForm = { name: '', industry: '', location: '', contactName: '', contactEmail: '', contactPhone: '', description: '' };
 
+  // Duplicate guard. It queries as the name is typed, because the moment to
+  // stop a duplicate is before the record is written — after that the history
+  // is already split across two clients and someone has to merge them by hand.
+  const [duplicates, setDuplicates] = useState<Array<{ id: string; name: string; status: string; contactEmail: string; reason: string; score: number }>>([]);
+  const [dismissedDuplicates, setDismissedDuplicates] = useState(false);
+  useEffect(() => {
+    const name = form.name.trim();
+    if (!adding || dismissedDuplicates || name.length < 3) { setDuplicates([]); return; }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch('/api/actions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'checkDuplicateClient', name, contactEmail: form.contactEmail.trim() }),
+        });
+        const result = await response.json();
+        if (!cancelled && response.ok) setDuplicates(result.duplicates ?? []);
+      } catch { /* the check is advisory; a failed lookup must not block a legitimate create */ }
+    }, 450);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [form.name, form.contactEmail, adding, dismissedDuplicates]);
+
   // Cancel must actually discard the draft. Previously it only hid the panel,
   // so reopening it silently restored the previous (possibly stale) values.
   const closeForm = () => { setAdding(false); setError(''); setFieldErrors({}); setForm(emptyForm); };
-  const openForm = () => { setAdding(true); setError(''); setFieldErrors({}); setForm(emptyForm); setNotice(''); };
+  const openForm = () => { setAdding(true); setError(''); setFieldErrors({}); setForm(emptyForm); setNotice(''); setDuplicates([]); setDismissedDuplicates(false); };
 
   const submit = async () => {
     setSaving(true); setError(''); setFieldErrors({}); setNotice('');
@@ -409,6 +436,35 @@ function ClientsView({ data, onNavigate, refresh }: { data: DemoSnapshot; onNavi
         <input className="field" placeholder="Phone number" value={form.contactPhone} onChange={(e) => update('contactPhone', e.target.value)} />
         <textarea className="field md:col-span-2 min-h-[72px]" placeholder="Short description" value={form.description} onChange={(e) => update('description', e.target.value)} />
       </div>
+      {duplicates.length > 0 && !dismissedDuplicates && (
+        <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4">
+          <div className="flex items-start gap-2">
+            <AlertCircle size={15} className="mt-0.5 shrink-0 text-amber-700" />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-amber-900">
+                {duplicates.length === 1 ? 'This client may already be on file' : `This client may already be on file ${duplicates.length} times`}
+              </div>
+              <p className="mt-1 text-[11px] leading-5 text-amber-900/80">
+                Adding a second record splits the client&apos;s history, documents and engagements across two files. Open the existing record instead if it is the same organisation.
+              </p>
+              <ul className="mt-2 space-y-1.5">
+                {duplicates.map((duplicate) => (
+                  <li key={duplicate.id} className="rounded-md border border-amber-200 bg-white px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-navy">{duplicate.name}</span>
+                      <Badge tone="neutral">{duplicate.status}</Badge>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-500">{duplicate.reason}{duplicate.contactEmail ? ` · ${duplicate.contactEmail}` : ''}</div>
+                  </li>
+                ))}
+              </ul>
+              <button type="button" onClick={() => setDismissedDuplicates(true)} className="mt-3 text-[11px] font-semibold text-amber-900 underline underline-offset-2">
+                These are different organisations — create a new record anyway
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {error && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div>}
       <button disabled={saving} onClick={() => void submit()} className="mt-4 rounded-lg bg-navy px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save client'}</button>
     </div>}
@@ -551,13 +607,413 @@ function InfoStat({ label, value, tone = 'default' }: { label: string; value: nu
 
 function PageTitle({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: React.ReactNode }) { return <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end"><div><div className="eyebrow mb-2">{eyebrow}</div><h1 className="text-[28px] font-semibold tracking-[-0.045em]">{title}</h1><p className="mt-2 text-sm text-slate-500">{description}</p></div>{action}</div>; }
 
-function EngagementsView({ data }: { data: DemoSnapshot }) {
-  const [selectedId, setSelectedId] = useState('eng-abc');
-  const selected = data.engagements.find((item) => item.id === selectedId) ?? data.engagements[0];
-  const client = data.clients.find((item) => item.id === selected?.clientId);
-  const manager = data.staff.find((item) => item.id === selected?.managerId);
-  return <div className="space-y-5"><PageTitle eyebrow="Delivery" title="Engagements" description="Track active audit, accounting, tax and advisory work across the live portfolio." />{!data.engagements.length ? <EmptyState title="No engagements yet" detail="An engagement is the work you do for a client. Create one from a client record, or use the register agent to file the client first — engagements then follow from it." /> : <div className="grid grid-cols-1 gap-5 xl:grid-cols-[0.9fr_1.1fr]"><div className="panel divide-y divide-line overflow-hidden">{data.engagements.map((engagement) => { const itemClient = data.clients.find((item) => item.id === engagement.clientId); return <button key={engagement.id} onClick={() => setSelectedId(engagement.id)} className={`w-full p-4 text-left transition hover:bg-slate-50 ${selected?.id === engagement.id ? 'border-l-2 border-teal-500 bg-teal-50/40' : ''}`}><div className="flex items-start justify-between gap-2"><div className="min-w-0"><div className="truncate text-sm font-semibold">{itemClient?.name}</div><div className="mt-1 truncate text-xs text-slate-500">{engagement.name}</div></div><Badge tone={engagement.status === 'Under Review' ? 'purple' : engagement.status === 'Planning' ? 'amber' : 'teal'}>{engagement.status}</Badge></div><div className="mt-4 flex items-center gap-2"><div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-500" style={{ width: `${engagement.progress}%` }} /></div><span className="text-[11px] font-semibold tabular">{engagement.progress}%</span></div><div className="mt-2 flex items-center justify-between text-[11px] text-slate-400"><span>Deadline {engagement.deadline}</span><span>{engagement.taskIds.length || data.tasks.filter((task) => task.engagementId === engagement.id).length} tasks</span></div></button>; })}</div>{selected && <div className="space-y-5"><div className="panel p-5"><div className="flex items-start justify-between gap-3"><div><div className="eyebrow">Engagement detail</div><h2 className="mt-1 text-xl font-semibold tracking-[-0.03em]">{client?.name}</h2><div className="mt-1 text-sm text-slate-500">{selected.name} · {selected.type}</div></div><Badge tone={selected.status === 'Under Review' ? 'purple' : 'teal'}>{selected.status}</Badge></div><div className="mt-6 grid grid-cols-2 gap-4 border-y border-line py-4 sm:grid-cols-4"><InfoStat label="Deadline" value={selected.deadline} /><InfoStat label="Progress" value={`${selected.progress}%`} /><InfoStat label="Tasks" value={data.tasks.filter((task) => task.engagementId === selected.id).length} /><InfoStat label="Documents" value={selected.documentCount} /></div><div className="mt-5"><div className="mb-2 flex justify-between text-xs font-semibold"><span>Engagement progress</span><span className="tabular text-teal-700">{selected.progress}%</span></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-500" style={{ width: `${selected.progress}%` }} /></div></div></div><div className="grid grid-cols-1 gap-5 md:grid-cols-2"><div className="panel p-5"><SectionHeader eyebrow="Ownership" title="Team" /><div className="space-y-3"><div className="flex items-center gap-2 border-b border-line pb-3"><Avatar initials={manager?.initials ?? '—'} color={manager?.color} /><div><div className="text-xs font-semibold">{manager?.name}</div><div className="text-[11px] text-slate-500">{manager?.role} · Manager</div></div></div>{selected.teamIds.map((id) => { const member = data.staff.find((item) => item.id === id); return <div key={id} className="flex items-center gap-2"><Avatar initials={member?.initials ?? '—'} color={member?.color} size="sm" /><div><div className="text-xs font-semibold">{member?.name}</div><div className="text-[11px] text-slate-500">{member?.role}</div></div></div>; })}</div></div><div className="panel p-5"><SectionHeader eyebrow="Review note" title="Current context" /><div className="border-l-2 border-amber-500 bg-amber-50/60 p-4 text-sm leading-6 text-amber-900">{selected.reviewNote}</div><div className="mt-5 text-xs text-slate-500">{selected.outstandingDocuments} outstanding document requests remain on this engagement.</div></div></div><div className="panel p-5"><SectionHeader eyebrow="Work queue" title="Engagement tasks" /><div className="divide-y divide-line">{data.tasks.filter((task) => task.engagementId === selected.id).map((task) => <div key={task.id} className="flex items-center gap-3 py-3 first:pt-0"><span className={`h-2 w-2 rounded-full ${task.status === 'Completed' ? 'bg-teal-500' : task.status === 'Blocked' ? 'bg-red-500' : 'bg-amber-500'}`} /><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold">{task.title}</span><span className="block text-[11px] text-slate-400">Due {task.dueDate}</span></span><Badge tone={task.status === 'Completed' ? 'teal' : task.status === 'Blocked' ? 'danger' : 'neutral'}>{task.status}</Badge></div>)}</div></div></div>}</div>}
-      </div>;
+function EngagementsView({ data, refresh }: { data: DemoSnapshot; refresh: (snapshot: DemoSnapshot) => void }) {
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [creating, setCreating] = useState(false);
+  const [handovers, setHandovers] = useState<HandoverNote[]>([]);
+  const [loadingNotes, setLoadingNotes] = useState(false);
+  const [writingNote, setWritingNote] = useState(false);
+
+  const selected = data.engagements.find((item) => item.id === selectedId) ?? data.engagements[0] ?? null;
+
+  const loadNotes = async (engagementId: string) => {
+    setLoadingNotes(true);
+    try {
+      const response = await fetch(`/api/engagements/handovers?engagementId=${encodeURIComponent(engagementId)}`);
+      const result = await response.json();
+      if (response.ok) setHandovers(result.handovers ?? []);
+    } catch { /* the log is read-only context; failing to load it must not break the register */ }
+    setLoadingNotes(false);
+  };
+
+  useEffect(() => {
+    if (selected?.id) void loadNotes(selected.id);
+    else setHandovers([]);
+  }, [selected?.id]);
+
+  const latest = handovers[0];
+
+  return (
+    <div className="space-y-5">
+      <PageTitle
+        eyebrow="Delivery"
+        title="Engagements"
+        description="Every live job, where it has reached, and who is holding it. The handover note is what the next person reads before they open the file."
+        action={<button type="button" onClick={() => setCreating(true)} className="flex items-center gap-2 rounded-md bg-navy px-3.5 py-2.5 text-xs font-semibold text-white transition hover:bg-navy-deep"><Plus size={14} /> New engagement</button>}
+      />
+
+      {creating && (
+        <CreateEngagementForm
+          data={data}
+          refresh={refresh}
+          onClose={() => setCreating(false)}
+          onCreated={(id) => { setCreating(false); setSelectedId(id); }}
+        />
+      )}
+
+      {!data.engagements.length ? (
+        <EmptyState
+          title="No engagements yet"
+          detail="An engagement is a job for a client. Open one here once the client record exists — its progress is what the client sees as completion."
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[0.85fr_1.15fr]">
+          <div className="panel divide-y divide-line overflow-hidden">
+            {data.engagements.map((engagement) => {
+              const itemClient = data.clients.find((item) => item.id === engagement.clientId);
+              const isSelected = selected?.id === engagement.id;
+              return (
+                <button
+                  key={engagement.id}
+                  type="button"
+                  onClick={() => setSelectedId(engagement.id)}
+                  className={`w-full p-4 text-left transition hover:bg-slate-50 ${isSelected ? 'border-l-2 border-gold bg-gold/[0.06]' : ''}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-navy">{itemClient?.name ?? 'Client removed'}</div>
+                      <div className="mt-1 truncate text-xs text-slate-500">{engagement.name}</div>
+                    </div>
+                    <Badge tone={engagement.status === 'Under Review' ? 'purple' : engagement.status === 'Completed' ? 'teal' : 'amber'}>{engagement.status}</Badge>
+                  </div>
+                  <div className="mt-4 flex items-center gap-2">
+                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                      <div className="h-full rounded-full bg-gold transition-all" style={{ width: `${engagement.progress}%` }} />
+                    </div>
+                    <span className="text-[11px] font-semibold tabular text-navy">{engagement.progress}%</span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Due {engagement.deadline}</span>
+                    <span>{data.tasks.filter((task) => task.engagementId === engagement.id).length} tasks</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {selected && (
+            <div className="space-y-5">
+              <div className="panel p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="eyebrow">Where this job stands</div>
+                    <h2 className="mt-1 font-display text-xl tracking-[-0.02em] text-navy">{data.clients.find((item) => item.id === selected.clientId)?.name ?? 'Client'}</h2>
+                    <div className="mt-1 text-sm text-slate-500">{selected.name} · {selected.type}</div>
+                  </div>
+                  <Badge tone={selected.status === 'Completed' ? 'teal' : 'amber'}>{selected.status}</Badge>
+                </div>
+
+                {/* Completion is the number the client asks about, so it is stated
+                    once, large, with the record it came from underneath it. */}
+                <div className="mt-6 border-y border-line py-5">
+                  <div className="flex items-end justify-between">
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-[0.13em] text-slate-400">Completion</div>
+                      <div className="mt-1 font-display text-4xl leading-none tabular text-navy">{selected.progress}%</div>
+                    </div>
+                    <div className="text-right text-[11px] leading-5 text-slate-500">
+                      Due {selected.deadline}<br />
+                      {selected.outstandingDocuments} documents outstanding
+                    </div>
+                  </div>
+                  <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100">
+                    <div className="h-full rounded-full bg-gold transition-all" style={{ width: `${selected.progress}%` }} />
+                  </div>
+                </div>
+
+                <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-3">
+                  <InfoStat label="Tasks" value={data.tasks.filter((task) => task.engagementId === selected.id).length} />
+                  <InfoStat label="Documents" value={selected.documentCount} />
+                  <InfoStat label="Handover notes" value={loadingNotes ? '—' : handovers.length} />
+                </div>
+
+                {latest ? (
+                  <div className="mt-5 rounded-lg border border-gold/30 bg-gold/[0.07] p-4">
+                    <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.12em] text-navy">
+                      <span>Last position recorded</span>
+                      <span className="font-medium normal-case tracking-normal text-slate-500">{handoverStamp(latest.createdAt)}</span>
+                    </div>
+                    <div className="mt-2 text-xs leading-5 text-slate-700">
+                      <span className="font-semibold text-navy">{latest.fromName}</span> reached {latest.progress}%.
+                      {latest.toName && <> Now with <span className="font-semibold text-navy">{latest.toName}</span>.</>}
+                    </div>
+                    <p className="mt-2 whitespace-pre-line text-xs leading-5 text-slate-600">{latest.workDone}</p>
+                  </div>
+                ) : (
+                  <div className="mt-5 rounded-lg border border-dashed border-line bg-canvas/50 p-4 text-xs leading-5 text-slate-500">
+                    No handover note yet. If someone else picks this file up, write down what has been done first — otherwise they start by re-reading everything you already read.
+                  </div>
+                )}
+
+                <button type="button" onClick={() => setWritingNote(true)} className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-navy px-4 py-2.5 text-[11px] font-bold text-white transition hover:bg-navy-deep">
+                  <ClipboardCheck size={14} /> Record where this job has reached
+                </button>
+              </div>
+
+              {writingNote && (
+                <HandoverForm
+                  engagement={selected}
+                  staff={data.staff}
+                  onClose={() => setWritingNote(false)}
+                  onSaved={(snapshot) => { refresh(snapshot); setWritingNote(false); void loadNotes(selected.id); }}
+                />
+              )}
+
+              <div className="panel p-5">
+                <SectionHeader eyebrow="Handover log" title="What each person left for the next" />
+                {loadingNotes ? (
+                  <div className="mt-4 text-xs text-slate-500">Reading the log…</div>
+                ) : handovers.length ? (
+                  <ol className="mt-4 space-y-4">
+                    {handovers.map((note, index) => (
+                      <li key={note.id} className="relative border-l-2 border-line pl-4 last:border-gold">
+                        <span className="absolute -left-[5px] top-1 h-2 w-2 rounded-full bg-gold" />
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <div className="text-xs font-semibold text-navy">
+                            {note.fromName}
+                            {note.toName && <span className="font-normal text-slate-500"> → handed to {note.toName}</span>}
+                          </div>
+                          <div className="text-[10px] tabular text-slate-400">
+                            {handoverStamp(note.createdAt)} · {note.progress}% · {note.status}
+                          </div>
+                        </div>
+                        <p className="mt-1.5 whitespace-pre-line text-xs leading-5 text-slate-600">{note.workDone}</p>
+                        {note.workRemaining && (
+                          <p className="mt-1.5 text-xs leading-5 text-slate-600"><span className="font-semibold text-navy">Still open:</span> {note.workRemaining}</p>
+                        )}
+                        {note.waitingOn && (
+                          <p className="mt-1 text-xs leading-5 text-amber-800"><span className="font-semibold">Waiting on:</span> {note.waitingOn}</p>
+                        )}
+                        {index === 0 && <div className="mt-1 text-[10px] font-bold uppercase tracking-[0.1em] text-gold">Current position</div>}
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="mt-3 text-xs leading-5 text-slate-500">Nothing recorded yet. The first note usually takes two minutes and saves the next person an afternoon.</p>
+                )}
+              </div>
+
+              {data.tasks.filter((task) => task.engagementId === selected.id).length > 0 && (
+                <div className="panel p-5">
+                  <SectionHeader eyebrow="Work queue" title="Engagement tasks" />
+                  <div className="divide-y divide-line">
+                    {data.tasks.filter((task) => task.engagementId === selected.id).map((task) => (
+                      <div key={task.id} className="flex items-center gap-3 py-3 first:pt-0">
+                        <span className={`h-2 w-2 rounded-full ${task.status === 'Completed' ? 'bg-teal-500' : task.status === 'Blocked' ? 'bg-red-500' : 'bg-amber-500'}`} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-xs font-semibold">{task.title}</span>
+                          <span className="block text-[11px] text-slate-400">Due {task.dueDate}</span>
+                        </span>
+                        <Badge tone={task.status === 'Completed' ? 'teal' : task.status === 'Blocked' ? 'danger' : 'neutral'}>{task.status}</Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type HandoverNote = {
+  id: string; engagementId: string; fromName: string; toName: string | null;
+  workDone: string; workRemaining: string; waitingOn: string;
+  progress: number; status: string; createdAt: string;
+};
+
+function handoverStamp(value: string) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+function HandoverForm({ engagement, staff, onClose, onSaved }: {
+  engagement: DemoSnapshot['engagements'][number];
+  staff: DemoSnapshot['staff'];
+  onClose: () => void;
+  onSaved: (snapshot: DemoSnapshot) => void;
+}) {
+  const [form, setForm] = useState({
+    workDone: '',
+    workRemaining: '',
+    waitingOn: '',
+    progress: String(engagement.progress),
+    status: engagement.status,
+    toStaffId: '',
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const update = (key: keyof typeof form, value: string) => setForm((current) => ({ ...current, [key]: value }));
+
+  const submit = async () => {
+    setSaving(true); setError('');
+    try {
+      const response = await fetch('/api/actions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'addEngagementHandover',
+          engagementId: engagement.id,
+          toStaffId: form.toStaffId || null,
+          workDone: form.workDone,
+          workRemaining: form.workRemaining,
+          waitingOn: form.waitingOn,
+          progress: Number(form.progress),
+          status: form.status,
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The note could not be saved.');
+      if (payload.snapshot) onSaved(payload.snapshot);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The note could not be saved.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="panel border-gold/40 p-5">
+      <div className="flex items-start justify-between">
+        <SectionHeader eyebrow="Handover" title="Record where this job has reached" />
+        <button type="button" onClick={onClose} className="text-xs text-slate-500 hover:text-navy">Cancel</button>
+      </div>
+      <div className="mt-4 space-y-3">
+        <Field label="What has been done *">
+          <textarea
+            className="field min-h-[90px]"
+            placeholder="e.g. Fieldwork complete for the cash and receivables sections. Bank confirmations received and agreed to the ledger."
+            value={form.workDone}
+            onChange={(event) => update('workDone', event.target.value)}
+          />
+        </Field>
+        <Field label="What is still open">
+          <textarea
+            className="field min-h-[70px]"
+            placeholder="e.g. Inventory count still to be attended; three supplier statements outstanding."
+            value={form.workRemaining}
+            onChange={(event) => update('workRemaining', event.target.value)}
+          />
+        </Field>
+        <Field label="Waiting on (client, third party, or internal)">
+          <input
+            className="field"
+            placeholder="e.g. Client finance officer to send the December bank statement"
+            value={form.waitingOn}
+            onChange={(event) => update('waitingOn', event.target.value)}
+          />
+        </Field>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Field label="Completion now">
+            <div className="flex items-center gap-2">
+              <input type="range" min={0} max={100} step={5} value={form.progress} onChange={(event) => update('progress', event.target.value)} className="w-full accent-[#b8912f]" />
+              <span className="w-10 text-right text-xs font-semibold tabular text-navy">{form.progress}%</span>
+            </div>
+          </Field>
+          <Field label="Status">
+            <select className="field" value={form.status} onChange={(event) => update('status', event.target.value)}>
+              {['In progress', 'Under Review', 'Awaiting client', 'On hold', 'Completed'].map((option) => <option key={option}>{option}</option>)}
+            </select>
+          </Field>
+          <Field label="Hand over to (optional)">
+            <select className="field" value={form.toStaffId} onChange={(event) => update('toStaffId', event.target.value)}>
+              <option value="">Keep with me</option>
+              {staff.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+            </select>
+          </Field>
+        </div>
+      </div>
+      {error && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div>}
+      <button type="button" disabled={saving || form.workDone.trim().length < 3} onClick={() => void submit()} className="mt-4 rounded-lg bg-navy px-4 py-2.5 text-xs font-bold text-white transition hover:bg-navy-deep disabled:opacity-50">
+        {saving ? 'Saving…' : form.toStaffId ? 'Record handover' : 'Save position'}
+      </button>
+    </div>
+  );
+}
+
+function CreateEngagementForm({ data, refresh, onClose, onCreated }: {
+  data: DemoSnapshot;
+  refresh: (snapshot: DemoSnapshot) => void;
+  onClose: () => void;
+  onCreated: (id: string) => void;
+}) {
+  const [form, setForm] = useState({
+    clientId: data.clients[0]?.id ?? '',
+    name: '',
+    serviceType: 'Audit',
+    periodLabel: '',
+    deadline: businessDate(),
+    managerId: data.staff[0]?.id ?? '',
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const update = (key: keyof typeof form, value: string) => setForm((current) => ({ ...current, [key]: value }));
+
+  const submit = async () => {
+    setSaving(true); setError('');
+    try {
+      const response = await fetch('/api/actions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'createEngagement', ...form, managerId: form.managerId || null }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The engagement could not be opened.');
+      if (payload.snapshot) {
+        refresh(payload.snapshot);
+        const created = (payload.snapshot as DemoSnapshot).engagements.find((item) => item.clientId === form.clientId && item.name === form.name.trim());
+        if (created) onCreated(created.id);
+        else onClose();
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The engagement could not be opened.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="panel border-navy/20 p-5">
+      <div className="flex items-start justify-between">
+        <SectionHeader eyebrow="New record" title="Open an engagement" />
+        <button type="button" onClick={onClose} className="text-xs text-slate-500 hover:text-navy">Cancel</button>
+      </div>
+      <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+        <Field label="Client">
+          <select className="field" value={form.clientId} onChange={(event) => update('clientId', event.target.value)}>
+            {data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+          </select>
+        </Field>
+        <Field label="Service">
+          <select className="field" value={form.serviceType} onChange={(event) => update('serviceType', event.target.value)}>
+            {['Audit', 'Tax', 'Accounting', 'Advisory', 'Payroll', 'Company secretarial'].map((option) => <option key={option}>{option}</option>)}
+          </select>
+        </Field>
+        <Field label="Engagement name *">
+          <input className="field" placeholder="e.g. Statutory audit 2026" value={form.name} onChange={(event) => update('name', event.target.value)} />
+        </Field>
+        <Field label="Period">
+          <input className="field" placeholder="e.g. Year ended 31 Dec 2026" value={form.periodLabel} onChange={(event) => update('periodLabel', event.target.value)} />
+        </Field>
+        <Field label="Deadline">
+          <input type="date" className="field" value={form.deadline} onChange={(event) => update('deadline', event.target.value)} />
+        </Field>
+        <Field label="Held by">
+          <select className="field" value={form.managerId} onChange={(event) => update('managerId', event.target.value)}>
+            {data.staff.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+          </select>
+        </Field>
+      </div>
+      {error && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div>}
+      <button type="button" disabled={saving || form.name.trim().length < 3 || !form.clientId} onClick={() => void submit()} className="mt-4 rounded-lg bg-navy px-4 py-2.5 text-xs font-bold text-white transition hover:bg-navy-deep disabled:opacity-50">
+        {saving ? 'Opening…' : 'Open engagement'}
+      </button>
+    </div>
+  );
 }
 
 function CreateTaskForm({ data, refresh, onClose }: { data: DemoSnapshot; refresh: (snapshot: DemoSnapshot) => void; onClose: () => void }) {
@@ -671,9 +1127,15 @@ export default function WorkspaceApp({ initialView = 'dashboard' }: { initialVie
   if (staffDay.state === 'blocked') return <SessionBlocked error={staffDay.error ?? 'Your session could not be opened.'} onSignOut={() => void endSession()} />;
   if (staffDay.state !== 'ready') return <ArrivalGate session={session} busy={false} error={staffDay.error} onArrive={() => void arrival()} />;
 
-  const canAccess = (item: (typeof navItems)[number]) => session.isAdmin || !item.permission || session.permissions.includes(item.permission); const renderView = () => { const requested = navItems.find((item) => item.id === view); if (requested && !canAccess(requested)) return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; switch (view) { case 'selfservice': return <div className="space-y-5"><EmployeeSelfService /><DesktopAlertsCard /></div>; case 'clients': return <ClientsView data={data.snapshot} onNavigate={navigate} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'engagements': return <EngagementsView data={data.snapshot} />; case 'tasks': return <div className="space-y-5"><PageTitle eyebrow="Delivery" title="Tasks" description="Everything assigned to you, and everything you are accountable for across the firm." /><TaskBoard me={{ id: session.staffId ?? session.account, name: session.name }} canAssign={session.isAdmin || session.permissions.includes('assign_tasks') || session.permissions.includes('manage_tasks')} canDeleteAny={session.isAdmin || session.permissions.includes('delete_team_tasks')} onChanged={() => void loadData()} /></div>; case 'staff': return <StaffView data={data.snapshot} />; case 'quotations': return <QuotationsView data={data.snapshot} />; case 'reports': return <ReportsView data={data.snapshot} refresh={(snapshot) => setData({ ...data, snapshot, metrics: data.metrics, source: data.source })} />; case 'assistant': return <AssistantPanel clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} counts={{ engagements: data.snapshot.engagements.length, tasks: data.snapshot.tasks.length, activities: data.snapshot.activities.length }} />; case 'agent': return <div className="space-y-5"><PageTitle eyebrow="Automation" title="Register agent" description="File clients and suppliers by conversation. It works out whether BKM services or pays them, and can find broken records." /><ClientAgent onChanged={() => void loadData()} /></div>;
+  const canAccess = (item: (typeof navItems)[number]) => session.isAdmin || !item.permission || session.permissions.includes(item.permission); const renderView = () => { const requested = navItems.find((item) => item.id === view); if (requested && !canAccess(requested)) return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; switch (view) { case 'selfservice': return <div className="space-y-5"><EmployeeSelfService /><DesktopAlertsCard /></div>; case 'clients': return <ClientsView data={data.snapshot} onNavigate={navigate} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'engagements': return <EngagementsView data={data.snapshot} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'tasks': return <div className="space-y-5"><PageTitle eyebrow="Delivery" title="Tasks" description="Everything assigned to you, and everything you are accountable for across the firm." /><TaskBoard me={{ id: session.staffId ?? session.account, name: session.name }} canAssign={session.isAdmin || session.permissions.includes('assign_tasks') || session.permissions.includes('manage_tasks')} canDeleteAny={session.isAdmin || session.permissions.includes('delete_team_tasks')} onChanged={() => void loadData()} /></div>; case 'staff': return <StaffView data={data.snapshot} />; case 'quotations': return <QuotationsView data={data.snapshot} />; case 'assistant': return <AssistantPanel clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} counts={{ engagements: data.snapshot.engagements.length, tasks: data.snapshot.tasks.length, activities: data.snapshot.activities.length }} />; case 'agent': return <div className="space-y-5"><PageTitle eyebrow="Automation" title="Register agent" description="File clients and suppliers by conversation. It works out whether BKM services or pays them, and can find broken records." /><ClientAgent onChanged={() => void loadData()} /></div>;
       case 'documents': return <div className="space-y-5"><PageTitle eyebrow="Evidence" title="Documents" description="Every upload in the register, including files that were never attached to a client record." /><DocumentLibrary clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} isAdmin={session.isAdmin} /></div>;
       case 'mail': return <MailWorkspace />;
       case 'messages': return <MessagesView session={session} />; default: return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; } };
-  return <div className="min-h-screen bg-canvas">{idle.locked && session && <IdleLock session={session} onUnlock={async (password) => { await staffDay.unlock(password); idle.unlock(); }} onSignOut={() => void endSession()} />}<CheckOutDialog open={checkOutOpen} session={staffDay.record} busy={checkOutBusy} error={checkOutError} onCancel={() => setCheckOutOpen(false)} onConfirm={(note) => { setCheckOutOpen(false); void closeAndSignOut(note).then(() => undefined); }} />{greeting && <WelcomeBack name={greeting.name} onDone={() => setGreeting(null)} />}<BroadcastBubble />{session?.isAdmin && <AttendanceAlertToasts />}<div className={`fixed inset-0 z-30 bg-navy/40 transition md:hidden ${sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={() => setSidebarOpen(false)} /><aside className={`fixed inset-y-0 left-0 z-40 flex w-[268px] max-w-[86vw] flex-col bg-navy text-white shadow-deep transition-transform md:w-[260px] md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}><div className="flex h-[86px] items-center border-b border-white/10 bg-white px-5"><img src="/brand/bkm-logo.png" alt="BKM Audit Tax Advisory" className="h-auto w-[150px]" /><button onClick={() => setSidebarOpen(false)} className="ml-auto text-slate-400 md:hidden"><X size={18} /></button></div><div className="mx-4 mt-5 flex items-center gap-2 rounded-md border border-gold/30 bg-gold/10 px-3 py-2 text-[10px] font-bold uppercase tracking-[0.12em] text-navy">Internal control room</div><WorkspaceSidebar view={view} navigate={navigate} canAccess={canAccess} isAdmin={session.isAdmin} /><div className="border-t border-white/10 p-4"><div className="flex w-full items-center gap-3 rounded-md p-2"><Avatar initials={session.initials} color="#f4b41b" size="sm" /><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-white">{session.name}</span><span className="block truncate text-[10px] text-white/50">{session.role}</span></span></div><div className="mt-3 flex justify-center border-t border-white/10 pt-3"><BuilderCredit tone="dark" /></div></div></aside><div className="md:pl-[260px]"><header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur md:h-[78px] md:px-8"><div className="flex items-center gap-3"><button onClick={() => setSidebarOpen(true)} className="text-navy md:hidden"><Menu size={20} /></button><div className="hidden items-center gap-2 text-xs text-slate-400 sm:flex"><span className="font-bold uppercase tracking-[0.12em] text-navy">BKM Associates</span><ChevronRight size={13} /><span>{navItems.find((item) => item.id === view)?.label}</span></div></div><div className="flex items-center gap-3"><div className="hidden items-center gap-2 text-[11px] text-slate-400 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Live workspace</div><NotificationCenter />{session?.isAdmin && <ApprovalToasts />}<button onClick={requestSignOut} className="flex h-9 items-center gap-2 rounded-md border border-line bg-white px-3 text-xs font-semibold text-navy hover:border-gold"><LogOut size={14} /><span className="hidden sm:inline">Sign out</span></button></div></header><main className="animate-page-in mx-auto max-w-[1520px] px-4 pb-28 pt-5 md:px-8 md:py-9 md:pb-9" style={{ paddingBottom: 'calc(7rem + env(safe-area-inset-bottom))' }}>{renderView()}</main><nav aria-label="Quick navigation" className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white/95 shadow-deep backdrop-blur md:hidden" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}><div className="grid grid-cols-5 gap-0.5 px-1 py-1.5">{PHONE_BAR.map((id) => { const item = navItems.find((entry) => entry.id === id); if (!item || (!canAccess(item) && id !== 'admin') || (id === 'admin' && !session.isAdmin)) return null; const Icon = item.icon; const active = view === item.id; return <button key={item.id} onClick={() => navigate(item.id)} aria-current={active ? 'page' : undefined} className={`flex min-w-0 flex-col items-center gap-1 rounded-lg px-0.5 py-1.5 text-[10px] font-semibold ${active ? 'bg-canvas text-navy' : 'text-slate-400'}`}><Icon size={18} className={active ? 'text-gold' : ''} /><span className="w-full truncate text-center leading-none">{PHONE_LABEL[item.id] ?? item.label.replace(' command center', '')}</span></button>; })}</div></nav></div></div>;
+  return <div className="min-h-screen bg-canvas">{idle.locked && session && <IdleLock session={session} onUnlock={async (password) => { await staffDay.unlock(password); idle.unlock(); }} onSignOut={() => void endSession()} />}<CheckOutDialog open={checkOutOpen} session={staffDay.record} busy={checkOutBusy} error={checkOutError} onCancel={() => setCheckOutOpen(false)} onConfirm={(note) => { setCheckOutOpen(false); void closeAndSignOut(note).then(() => undefined); }} />{greeting && <WelcomeBack name={greeting.name} onDone={() => setGreeting(null)} />}<BroadcastBubble />{session?.isAdmin && <AttendanceAlertToasts />}<div className={`fixed inset-0 z-30 bg-navy/40 transition md:hidden ${sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={() => setSidebarOpen(false)} /><aside className={`fixed inset-y-0 left-0 z-40 flex w-[268px] max-w-[86vw] flex-col bg-navy text-white shadow-deep transition-transform md:w-[260px] md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}><div className="flex h-[86px] items-center border-b border-white/10 bg-white px-5"><img src="/brand/bkm-logo.png" alt="BKM Audit Tax Advisory" className="h-auto w-[150px]" /><button onClick={() => setSidebarOpen(false)} className="ml-auto text-slate-400 md:hidden"><X size={18} /></button></div>{/* This read "Internal control room" in navy text on a dark navy sidebar: a
+            white-ish box with nothing legible in it. It is the one line that tells you
+            what this whole rail is, so it is worth being readable. */}
+        <div className="mx-4 mt-5 rounded-md border border-gold/25 bg-white/[0.04] px-3 py-2">
+          <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-gold">BKM Operations Tab</div>
+          <div className="mt-0.5 text-[9px] leading-3 text-white/35">BenKim Associates · internal</div>
+        </div><WorkspaceSidebar view={view} navigate={navigate} canAccess={canAccess} isAdmin={session.isAdmin} /><div className="border-t border-white/10 p-4"><div className="flex w-full items-center gap-3 rounded-md p-2"><Avatar initials={session.initials} color="#f4b41b" size="sm" /><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-white">{session.name}</span><span className="block truncate text-[10px] text-white/50">{session.role}</span></span></div><div className="mt-3 flex justify-center border-t border-white/10 pt-3"><BuilderCredit tone="dark" /></div></div></aside><div className="md:pl-[260px]"><header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur md:h-[78px] md:px-8"><div className="flex items-center gap-3"><button onClick={() => setSidebarOpen(true)} className="text-navy md:hidden"><Menu size={20} /></button><div className="hidden items-center gap-2 text-xs text-slate-400 sm:flex"><span className="font-bold uppercase tracking-[0.12em] text-navy">BKM Associates</span><ChevronRight size={13} /><span>{navItems.find((item) => item.id === view)?.label}</span></div></div><div className="flex items-center gap-3"><div className="hidden items-center gap-2 text-[11px] text-slate-400 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Live workspace</div><NotificationCenter />{session?.isAdmin && <ApprovalToasts />}<button onClick={requestSignOut} className="flex h-9 items-center gap-2 rounded-md border border-line bg-white px-3 text-xs font-semibold text-navy hover:border-gold"><LogOut size={14} /><span className="hidden sm:inline">Sign out</span></button></div></header><main className="animate-page-in mx-auto max-w-[1520px] px-4 pb-28 pt-5 md:px-8 md:py-9 md:pb-9" style={{ paddingBottom: 'calc(7rem + env(safe-area-inset-bottom))' }}>{renderView()}</main><nav aria-label="Quick navigation" className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white/95 shadow-deep backdrop-blur md:hidden" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}><div className="grid grid-cols-5 gap-0.5 px-1 py-1.5">{PHONE_BAR.map((id) => { const item = navItems.find((entry) => entry.id === id); if (!item || (!canAccess(item) && id !== 'admin') || (id === 'admin' && !session.isAdmin)) return null; const Icon = item.icon; const active = view === item.id; return <button key={item.id} onClick={() => navigate(item.id)} aria-current={active ? 'page' : undefined} className={`flex min-w-0 flex-col items-center gap-1 rounded-lg px-0.5 py-1.5 text-[10px] font-semibold ${active ? 'bg-canvas text-navy' : 'text-slate-400'}`}><Icon size={18} className={active ? 'text-gold' : ''} /><span className="w-full truncate text-center leading-none">{PHONE_LABEL[item.id] ?? item.label.replace(' command center', '')}</span></button>; })}</div></nav></div></div>;
 }

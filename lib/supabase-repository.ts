@@ -1004,6 +1004,277 @@ export async function addTaskComment(taskId: string, body: string, author: { id:
   return getSnapshot();
 }
 
+
+/**
+ * Handover log for an engagement.
+ *
+ * Read as a plain list — newest first — because the only question anyone asks
+ * of it is "where did this get to, and who had it last".
+ */
+export async function listEngagementHandovers(engagementId: string) {
+  const client = db();
+  const { data, error } = await client
+    .from('engagement_handovers')
+    .select('id, engagement_id, from_staff_id, from_name, to_staff_id, to_name, work_done, work_remaining, waiting_on, progress_at_note, status_at_note, created_at')
+    .eq('engagement_id', engagementId)
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((row) => ({
+    id: String(row.id),
+    engagementId: String(row.engagement_id),
+    fromStaffId: row.from_staff_id ? String(row.from_staff_id) : null,
+    fromName: String(row.from_name ?? ''),
+    toStaffId: row.to_staff_id ? String(row.to_staff_id) : null,
+    toName: row.to_name ? String(row.to_name) : null,
+    workDone: String(row.work_done ?? ''),
+    workRemaining: String(row.work_remaining ?? ''),
+    waitingOn: String(row.waiting_on ?? ''),
+    progress: Number(row.progress_at_note ?? 0),
+    status: String(row.status_at_note ?? 'In progress'),
+    createdAt: String(row.created_at ?? ''),
+  }));
+}
+
+/**
+ * Record a handover, and move the engagement's own progress/status in the same
+ * breath so the register and the log can never tell different stories.
+ */
+export async function addEngagementHandover(input: {
+  engagementId: string;
+  toStaffId?: string | null;
+  workDone: string;
+  workRemaining?: string;
+  waitingOn?: string;
+  progress: number;
+  status: string;
+}, actor: { id: string; name: string }) {
+  const client = db();
+  const { data: engagement } = await client
+    .from('engagements')
+    .select('id, name, client_id, progress, status, manager_id')
+    .eq('id', input.engagementId)
+    .maybeSingle();
+  if (!engagement) throw new Error('That engagement no longer exists.');
+
+  const workDone = input.workDone.trim();
+  if (!workDone) throw new Error('Say what has been done so far — that is the whole point of the note.');
+
+  let toName: string | null = null;
+  if (input.toStaffId) {
+    const { data: profile } = await client.from('profiles').select('id, full_name').eq('id', input.toStaffId).maybeSingle();
+    toName = profile?.full_name ? String(profile.full_name) : null;
+  }
+
+  const progress = Math.max(0, Math.min(100, Math.round(Number(input.progress) || 0)));
+  const status = input.status.trim() || String(engagement.status ?? 'In progress');
+
+  const { error } = await client.from('engagement_handovers').insert({
+    engagement_id: input.engagementId,
+    from_staff_id: actor.id || null,
+    from_name: actor.name,
+    to_staff_id: input.toStaffId || null,
+    to_name: toName,
+    work_done: workDone.slice(0, 4000),
+    work_remaining: (input.workRemaining ?? '').trim().slice(0, 4000),
+    waiting_on: (input.waitingOn ?? '').trim().slice(0, 2000),
+    progress_at_note: progress,
+    status_at_note: status.slice(0, 60),
+  });
+  if (error) throw new Error(error.message);
+
+  // The completion figure the client sees comes from here, so keep the
+  // engagement row in step with the note that was just written.
+  await client.from('engagements').update({ progress, status, updated_at: new Date().toISOString() }).eq('id', input.engagementId);
+
+  // Taking on a file means taking on the file: the manager moves with it.
+  if (input.toStaffId) {
+    await client.from('engagements').update({ manager_id: input.toStaffId }).eq('id', input.engagementId);
+  }
+
+  await client.from('activity_logs').insert({
+    event_type: 'Status changed',
+    description: toName
+      ? `${actor.name} handed ${engagement.name} to ${toName} at ${progress}%`
+      : `${actor.name} recorded progress on ${engagement.name} at ${progress}%`,
+    actor_name: actor.name,
+    record_type: 'Engagement',
+    record_id: input.engagementId,
+  });
+
+  await refreshRows();
+  return getSnapshot();
+}
+
+
+/**
+ * Duplicate-client detection.
+ *
+ * Two records for the same organisation quietly split the history: half the
+ * work sits on one, half on the other, and neither shows the whole client. It
+ * also makes the portfolio count wrong, which is the number the firm quotes.
+ *
+ * The match is deliberately loose, because the duplicates that actually happen
+ * are the ones written differently: "BKM Associates Ltd" against "BKM
+ * Associates", "Acme Co." against "ACME Company". Strip the legal suffixes,
+ * punctuation and case, collapse whitespace, then compare. A shared contact
+ * email is treated as a certain match on its own.
+ */
+const LEGAL_SUFFIXES = /(limited|ltd|llc|llp|inc|incorporated|plc|company|co|corp|corporation|group|holdings|kenya|east africa|ea)/g;
+
+export function normaliseClientName(name: string) {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(LEGAL_SUFFIXES, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * How alike two names are, 0 to 1.
+ *
+ * Plain equality missed the duplicates actually sitting in this database:
+ * "China Yuanda Real Eastate Limited" (a typo in the original entry) and
+ * "ChinaYuanda real estate company limited" (a missing space). Both are
+ * obviously the same firm to a person reading them, so the comparison has to be
+ * a little forgiving too — but not so forgiving that two genuinely different
+ * clients collide, which would be worse than the duplicate.
+ */
+function nameSimilarity(a: string, b: string) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const long = a.length >= b.length ? a : b;
+  const short = a.length >= b.length ? b : a;
+  if (long.length === 0) return 0;
+  // Distance-1 sliding window: if the shorter string appears intact inside the
+  // longer one, they are related regardless of trailing words.
+  if (long.includes(short) && short.length / long.length >= 0.6) return short.length / long.length;
+  // Levenshtein, capped: the names are short, so a full matrix is cheap.
+  let previous = Array.from({ length: short.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= long.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= short.length; j += 1) {
+      current[j] = Math.min(
+        previous[j] + 1,
+        current[j - 1] + 1,
+        previous[j - 1] + (long[i - 1] === short[j - 1] ? 0 : 1),
+      );
+    }
+    previous = current;
+  }
+  return 1 - previous[short.length] / long.length;
+}
+
+export async function findDuplicateClients(name: string, contactEmail = '') {
+  const client = db();
+  const wanted = normaliseClientName(name);
+  if (!wanted) return [];
+  // A client's people live in client_contacts, not on the record itself.
+  const [{ data, error }, { data: contacts }] = await Promise.all([
+    client.from('clients').select('id, name, status, created_at').is('deleted_at', null),
+    client.from('client_contacts').select('client_id, email'),
+  ]);
+  if (error) throw new Error(error.message);
+  const email = contactEmail.trim().toLowerCase();
+  const emailsByClient = new Map<string, string[]>();
+  for (const contact of contacts ?? []) {
+    const key = String(contact.client_id ?? '');
+    const value = String(contact.email ?? '').trim().toLowerCase();
+    if (!key || !value) continue;
+    emailsByClient.set(key, [...(emailsByClient.get(key) ?? []), value]);
+  }
+  return (data ?? [])
+    .map((row) => {
+      const id = String(row.id);
+      const existing = normaliseClientName(String(row.name ?? ''));
+      const theirEmails = emailsByClient.get(id) ?? [];
+      let reason = '';
+      let score = 0;
+      if (email && theirEmails.includes(email)) {
+        reason = 'already has a contact with that email address';
+        score = 100;
+      } else if (existing && existing === wanted) {
+        reason = 'same name once legal suffixes are ignored';
+        score = 95;
+      } else if (existing && wanted && (existing.includes(wanted) || wanted.includes(existing)) && Math.min(existing.length, wanted.length) >= 5) {
+        reason = 'one name contains the other';
+        score = 70;
+      } else if (existing && wanted) {
+        // Ignore spacing entirely: "ChinaYuanda" and "China Yuanda" are the same
+        // firm and normalise to the same letters once the gap is closed.
+        const gluedA = existing.replace(/\s+/g, '');
+        const gluedB = wanted.replace(/\s+/g, '');
+        const similarity = nameSimilarity(gluedA, gluedB);
+        if (gluedA === gluedB) {
+          reason = 'same name once spacing and suffixes are ignored';
+          score = 85;
+        } else if (similarity >= 0.9) {
+          reason = `near-identical name (${Math.round(similarity * 100)}% alike)`;
+          score = 60;
+        } else if (similarity >= 0.82) {
+          reason = `similar name (${Math.round(similarity * 100)}% alike) — check before adding`;
+          score = 40;
+        }
+      }
+      return {
+        id,
+        name: String(row.name ?? ''),
+        status: String(row.status ?? ''),
+        contactEmail: theirEmails[0] ?? '',
+        createdAt: String(row.created_at ?? ''),
+        reason,
+        score,
+      };
+    })
+    .filter((row) => row.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5);
+}
+
+/**
+ * Open an engagement against a client.
+ *
+ * Engagements had no creation path at all, which is why the register read as
+ * "not functioning": the table existed, the screen rendered, and nothing could
+ * ever put a row in it.
+ */
+export async function createEngagement(input: {
+  clientId: string;
+  name: string;
+  serviceType: string;
+  periodLabel?: string;
+  managerId?: string | null;
+  deadline: string;
+}, actor: { id: string; name: string; role: string }) {
+  const client = db();
+  const { data: existingClient } = await client.from('clients').select('id, name').eq('id', input.clientId).maybeSingle();
+  if (!existingClient) throw new Error('Choose a client that exists in the portfolio.');
+  const { error } = await client.from('engagements').insert({
+    client_id: input.clientId,
+    name: input.name.trim(),
+    service_type: input.serviceType.trim(),
+    period_label: input.periodLabel?.trim() || 'Current',
+    status: 'In progress',
+    manager_id: input.managerId || actor.id || null,
+    deadline: input.deadline,
+    progress: 0,
+    document_count: 0,
+    outstanding_documents: 0,
+    review_note: '',
+  });
+  if (error) throw new Error(error.message);
+  await client.from('activity_logs').insert({
+    event_type: 'Created',
+    description: `${actor.name} opened engagement ${input.name} for ${existingClient.name}`,
+    actor_name: actor.name,
+    record_type: 'Engagement',
+    record_id: input.clientId,
+  });
+  await refreshRows();
+  return getSnapshot();
+}
+
 export async function createTask(input: {
   title: string;
   description?: string;

@@ -7,7 +7,7 @@
  * Team & access, because they are one question ("who is here and what may they
  * do?"), and the six old addresses still resolve.
  */
-export type AdminTabId = 'overview' | 'people' | 'operations' | 'team' | 'bridge';
+export type AdminTabId = 'people' | 'operations' | 'ai' | 'team' | 'bridge';
 
 export type AdminTab = {
   id: AdminTabId;
@@ -18,9 +18,13 @@ export type AdminTab = {
 };
 
 export const ADMIN_TABS: readonly AdminTab[] = [
-  { id: 'overview', label: 'Overview', blurb: 'Today at a glance', aliases: [] },
-  { id: 'people', label: 'People', blurb: 'Attendance and the team', aliases: [] },
+  // No Overview. It repeated four numbers that People, Operations and Team each
+  // already show in more useful form, and it was the busiest screen in the
+  // console while being the one nobody needed. `/admin` now opens on People,
+  // which is what an administrator actually comes here to do.
+  { id: 'people', label: 'People', blurb: 'Attendance and the team', aliases: ['overview', 'home'] },
   { id: 'operations', label: 'Operations', blurb: 'Finance and communications', aliases: ['finance', 'communications'] },
+  { id: 'ai', label: 'AI assistants', blurb: 'Every assistant, one place', aliases: ['ai', 'copilot', 'assistant', 'automation'] },
   { id: 'team', label: 'Team & access', blurb: 'Accounts, permissions, audit', aliases: ['users', 'access'] },
   // Administrator-only, and named for what it is rather than euphemised: this is
   // the thing that connects the two systems and holds a copy of this one.
@@ -36,7 +40,7 @@ const BY_ALIAS = new Map<string, AdminTabId>(
 export function resolveAdminTab(value: string | null | undefined): AdminTabId {
   if (value && BY_ID.has(value as AdminTabId)) return value as AdminTabId;
   if (value && BY_ALIAS.has(value)) return BY_ALIAS.get(value) as AdminTabId;
-  return 'overview';
+  return 'people';
 }
 
 /** Which sub-view inside a section a deep link asks for. */

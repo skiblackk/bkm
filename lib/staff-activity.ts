@@ -68,8 +68,28 @@ function db() {
   return admin;
 }
 
-/** Two minutes of stillness locks the screen; the working day stays open. */
-export const IDLE_LOCK_MS = 2 * 60 * 1000;
+/**
+ * How much stillness locks the screen; the working day stays open.
+ *
+ * This was two minutes, and two minutes is not a policy, it is an interruption.
+ * Reading a client email, writing a quotation, thinking through a posting — all
+ * of those are minutes of no mouse movement, and the screen went dark in the
+ * middle of them. Five minutes is the change, and the second half of the fix
+ * matters more than the number: see `requiresUnlock` below.
+ */
+export const IDLE_LOCK_MS = 5 * 60 * 1000;
+
+/**
+ * How long a tab may go without a heartbeat and still be treated as present.
+ *
+ * The heartbeat is what nudges `last_seen_at`. It used to be compared against the
+ * same two minutes as the idle policy, so a tab that was slow to check in — a
+ * background tab throttled by the browser, a laptop that slept through two
+ * beats — came back locked even though the person had never left. The grace
+ * window is deliberately wider than the heartbeat interval so a single missed
+ * beat is not mistaken for absence.
+ */
+export const HEARTBEAT_GRACE_MS = 90 * 1000;
 
 function mapSession(row: Record<string, unknown> | null): StaffSessionRow | null {
   // The RPC returns an empty composite when no row was updated; that is "no
@@ -93,8 +113,16 @@ function mapSession(row: Record<string, unknown> | null): StaffSessionRow | null
     // A session with no sign of life for longer than the policy is locked even
     // if the browser never told us: the laptop may have been closed, the tab
     // killed, or the cookie copied. The server decides, not the page.
+    /* Locked when the client said so, or when the server has stopped hearing
+     * from the tab for longer than the grace window.
+     *
+     * The old rule compared `last_seen_at` against IDLE_LOCK_MS — the same two
+     * minutes as the idle timer — so an actively-used tab that missed a single
+     * heartbeat was locked by the server while the browser still had the person
+     * typing. That is the "spam" in the report: not a lock that fires too often
+     * on idle, but a lock that fires on people who are not idle. */
     requiresUnlock: !signedOut
-      && (Boolean(row.idle_since) || Date.parse(lastSeen) < Date.now() - IDLE_LOCK_MS),
+      && (Boolean(row.idle_since) || Date.parse(lastSeen) < Date.now() - Math.max(IDLE_LOCK_MS, HEARTBEAT_GRACE_MS + 30_000)),
   };
 }
 

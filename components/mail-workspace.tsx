@@ -175,7 +175,35 @@ export default function MailWorkspace() {
   // The assistant's settings. Loaded lazily when the card is opened: most visits
   // to this screen are about reading mail, and a panel nobody opened does not
   // need four settings fetched for it.
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  /* Remembered, and remembered for the session.
+   *
+   * This was plain component state, so "Hide" survived exactly as long as the
+   * component did — every remount, every navigation, every refresh brought the
+   * panel back and made the person hide it again. It was reported as "always
+   * acting up", which is exactly what a control that forgets is.
+   *
+   * sessionStorage rather than localStorage on purpose: the brief is that it
+   * disappears "until the next time the user checks in", and a session ends when
+   * the tab does. A setting that outlives every future visit would be the
+   * opposite problem — a panel nobody can ever find again.
+   */
+  const SETTINGS_OPEN_KEY = 'bkm-mail-assistant-open';
+  const [settingsOpen, setSettingsOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.sessionStorage.getItem(SETTINGS_OPEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setSettingsOpenPersisted = (open: boolean) => {
+    setSettingsOpen(open);
+    try {
+      window.sessionStorage.setItem(SETTINGS_OPEN_KEY, open ? '1' : '0');
+    } catch {
+      /* storage blocked: the panel still opens and closes, it just forgets */
+    }
+  };
   const [assistantSettings, setAssistantSettings] = useState<{
     notify_needs_reply: boolean; notify_all_mail: boolean; auto_draft: boolean;
     out_of_office_enabled: boolean; out_of_office_message: string | null;
@@ -469,7 +497,7 @@ export default function MailWorkspace() {
         <div className="rounded-lg border border-line bg-white">
           <button
             type="button"
-            onClick={() => void loadSettings()}
+            onClick={() => { const next = !settingsOpen; setSettingsOpenPersisted(next); if (next) void loadSettings(); }}
             className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
           >
             <span className="flex items-center gap-1.5">

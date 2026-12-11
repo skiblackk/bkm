@@ -191,6 +191,26 @@ export async function addTaskComment(taskId: string, body: string, author: { id:
   return production.addTaskComment(taskId, body, author);
 }
 
+export async function listEngagementHandovers(engagementId: string) {
+  assertRepositoryReady();
+  return production.listEngagementHandovers(engagementId);
+}
+
+export async function addEngagementHandover(input: Parameters<typeof production.addEngagementHandover>[0], actor: Parameters<typeof production.addEngagementHandover>[1]) {
+  assertRepositoryReady();
+  return production.addEngagementHandover(input, actor);
+}
+
+export async function createEngagement(input: Parameters<typeof production.createEngagement>[0], actor: Parameters<typeof production.createEngagement>[1]) {
+  assertRepositoryReady();
+  return production.createEngagement(input, actor);
+}
+
+export async function findDuplicateClients(name: string, contactEmail = '') {
+  assertRepositoryReady();
+  return production.findDuplicateClients(name, contactEmail);
+}
+
 export async function createTask(input: {
   title: string;
   description?: string;
