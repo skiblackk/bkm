@@ -45,6 +45,7 @@ const nextConfig = {
   serverExternalPackages: ['pdfkit'],
   outputFileTracingIncludes: {
     '/api/quotations/**': ['./assets/fonts/**/*'],
+    '/api/assistant/document-export': ['./assets/fonts/**/*'],
     '/quote/**': ['./assets/fonts/**/*'],
   },
   async headers() {

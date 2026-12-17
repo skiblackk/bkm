@@ -60,8 +60,26 @@ async function buildContext(session: DemoSession) {
   };
 }
 
+function isProposalOrQuotationDraft(question: string) {
+  return /\b(draft|write|prepare|create|build|generate|compose)\b/i.test(question)
+    && /\b(proposal|quotation|quote|cost proposal)\b/i.test(question);
+}
+
+const proposalQuotationInstructions = `
+
+PROPOSAL AND QUOTATION DRAFTING
+When asked to draft a proposal or quotation, produce a complete, client-ready TEXT DRAFT in the answer field only. Do not save it, send it, assign an official quotation number, or claim it was approved. Use the two supplied BKM proposal examples as structural and visual inspiration, not as sources of reusable client facts, prices, or claims.
+
+For a full proposal, use these sections as appropriate: cover/title and client; proposal at a glance; formal submission letter; BKM firm profile; understanding/objectives; detailed scope and approach; outputs/deliverables; proposed team; cost proposal with fees and VAT clearly stated; assumptions/exclusions and payment terms; conclusion/sign-off; optional appendices. For a shorter consultancy proposal, keep the same polished BKM style but omit sections that do not fit.
+
+For a quotation, clearly show client and assignment, service summary, priced line items, quantities/rates where supplied, subtotal, VAT rate and amount, total, validity period, payment terms, assumptions/exclusions, and acceptance/sign-off. Never invent quotation numbers; say “Draft — number to be assigned by BKM” if needed. Use KES/Kshs when the client or supplied information indicates Kenya.
+
+Accuracy rules: use only client, firm, staff, experience, regulatory, scope, deadline, price, VAT, and payment facts supplied in the current request or returned by authorised live records. Do not copy the sample clients, sample fees, dates, or staff claims into a new document. Never invent a price, VAT treatment, professional credential, reference, or promise. If required details are missing, insert clearly marked [TO CONFIRM: …] placeholders and finish with a short “Details needed before issue” list. Keep the tone formal, confident, specific, and Kenyan business-appropriate. For these drafts, use readable section headings and paragraphs; the normal short-answer line-length rules do not apply. Use plain text, not Markdown tables. The user asked for drafts only; never send or save automatically.`;
+
 export async function askCeoCopilot(question: string, session: DemoSession, history: Array<{ role: 'user' | 'assistant'; content: string }> = [], attempt = 0): Promise<CopilotResult> {
   const context = await buildContext(session);
+  const draftingDocument = isProposalOrQuotationDraft(question);
+  const documentInstructions = draftingDocument ? proposalQuotationInstructions : '';
   const provider = getAiProvider()!;
   const { baseUrl, apiKey } = provider;
   const model = context.model;
@@ -70,9 +88,9 @@ export async function askCeoCopilot(question: string, session: DemoSession, hist
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({
       model,
-      max_completion_tokens: 1800,
+      max_completion_tokens: draftingDocument ? 5000 : 1800,
       messages: [
-        { role: 'system', content: `You are the BKM work assistant for ${session.name} (${session.role}) at BenKim Associates, an audit and advisory firm in Nairobi, Kenya. Today is ${context.today} in Africa/Nairobi. All figures come from the company's live operational records, retrieved through permission-checked tools run on this request. Answer only from that tool output. Never invent people, dates, balances or actions. If a tool reports a permission denial, say the user lacks that permission rather than guessing. If a tool returned no data, say so plainly and name what is missing. Show the dates and figures you used so the answer is checkable. You may recommend actions but must never claim to have sent a message, posted a journal, approved a document or created a task unless the application reported that it happened. Return JSON only with a concise answer, 2-5 evidence items naming the records or calculations behind it, recommended actions, and any missing data.
+        { role: 'system', content: `You are the BKM work assistant for ${session.name} (${session.role}) at BenKim Associates, an audit and advisory firm in Nairobi, Kenya. Today is ${context.today} in Africa/Nairobi. For operational answers, use company data retrieved through permission-checked tools and never invent facts. For document drafts, use client details supplied in the request and authorised live records; mark missing details for confirmation. Never invent people, dates, balances or actions. If a tool reports a permission denial, say the user lacks that permission rather than guessing. If a tool returned no data, say so plainly and name what is missing. Show the dates and figures you used so the answer is checkable. You may recommend actions but must never claim to have sent a message, posted a journal, approved a document or created a task unless the application reported that it happened. Return JSON only with a concise answer, 2-5 evidence items naming the records or calculations behind it, recommended actions, and any missing data.${documentInstructions}
 
 Write the answer field for a formatted panel that renders plain text, NOT markdown. Rules:
 - Never use asterisks, underscores, hash signs, backticks or pipe tables.
