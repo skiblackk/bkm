@@ -1,4 +1,4 @@
-import { Document, Footer, Header, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
+import { BorderStyle, Document, Footer, Header, HeadingLevel, Packer, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType } from 'docx';
 import PDFDocument from 'pdfkit';
 import path from 'node:path';
 
@@ -21,52 +21,117 @@ function isHeading(line: string) {
   );
 }
 
-function toWordParagraphs(text: string) {
+function stripInlineMarkdown(text: string) {
+  return text
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1 ($2)')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/__(.*?)__/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .trim();
+}
+
+function parseTableRow(line: string): string[] {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => stripInlineMarkdown(cell.trim()));
+}
+
+function markdownTable(lines: string[]): Table | null {
+  const rows = lines
+    .filter((line) => !/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line))
+    .map(parseTableRow);
+  if (rows.length < 2) return null;
+  const columnCount = Math.max(2, ...rows.map((row) => row.length));
+  const widths = Array.from({ length: columnCount }, () => Math.floor(9700 / columnCount));
+  if (widths.length) widths[widths.length - 1] += 9700 - widths.reduce((sum, value) => sum + value, 0);
+  const tableRows = rows.map((row, rowIndex) => new TableRow({
+    children: Array.from({ length: columnCount }, (_, columnIndex) => {
+      const header = rowIndex === 0;
+      const content = row[columnIndex] ?? '';
+      return new TableCell({
+        width: { size: widths[columnIndex], type: WidthType.DXA },
+        margins: { top: 90, bottom: 90, left: 100, right: 100 },
+        shading: { fill: header ? TEAL : rowIndex % 2 ? 'F1F5F8' : 'FFFFFF', type: ShadingType.CLEAR },
+        children: [new Paragraph({
+          children: [new TextRun({ text: content, font: FONT, size: 18, bold: header, color: header ? 'FFFFFF' : '263746' })],
+          spacing: { after: 0 },
+        })],
+      });
+    }),
+  }));
+  return new Table({
+    rows: tableRows,
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    columnWidths: widths,
+    borders: {
+      top: { style: BorderStyle.SINGLE, size: 4, color: 'D7E0E5' },
+      bottom: { style: BorderStyle.SINGLE, size: 4, color: 'D7E0E5' },
+      insideHorizontal: { style: BorderStyle.SINGLE, size: 3, color: 'D7E0E5' },
+      insideVertical: { style: BorderStyle.SINGLE, size: 3, color: 'D7E0E5' },
+    },
+  });
+}
+
+function toWordParagraphs(text: string): Array<Paragraph | Table> {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const title = titleFromText(text);
   let hasTitle = false;
-  const paragraphs: Paragraph[] = [];
-  for (const raw of lines) {
+  const blocks: Array<Paragraph | Table> = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
     const line = raw.trim();
-    if (!line) { paragraphs.push(new Paragraph({ text: '' })); continue; }
+    if (!line) { blocks.push(new Paragraph({ text: '' })); continue; }
+
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      const tableLines: string[] = [];
+      let cursor = i;
+      while (cursor < lines.length && /^\s*\|.*\|\s*$/.test(lines[cursor].trim())) {
+        tableLines.push(lines[cursor].trim());
+        cursor += 1;
+      }
+      const table = markdownTable(tableLines);
+      if (table) blocks.push(table);
+      i = cursor - 1;
+      continue;
+    }
+
     const clean = line.replace(/^#{1,6}\s*/, '');
     if (!hasTitle) {
-      paragraphs.push(new Paragraph({
-        text: clean,
+      blocks.push(new Paragraph({
+        text: stripInlineMarkdown(clean),
         heading: HeadingLevel.TITLE,
-        spacing: { before: 0, after: 180 },
+        spacing: { before: 0, after: 240 },
         thematicBreak: true,
       }));
       hasTitle = true;
       continue;
     }
     if (isHeading(clean)) {
-      paragraphs.push(new Paragraph({
-        text: clean,
+      blocks.push(new Paragraph({
+        text: stripInlineMarkdown(clean),
         heading: HeadingLevel.HEADING_1,
-        spacing: { before: 260, after: 100 },
+        spacing: { before: 280, after: 110 },
         keepNext: true,
       }));
       continue;
     }
     const bullet = clean.match(/^[-•]\s+(.+)$/);
     if (bullet) {
-      paragraphs.push(new Paragraph({ text: bullet[1], bullet: { level: 0 }, spacing: { after: 70 } }));
+      blocks.push(new Paragraph({ text: stripInlineMarkdown(bullet[1]), bullet: { level: 0 }, spacing: { after: 80 } }));
       continue;
     }
     const numbered = clean.match(/^(\d+)[.)]\s+(.+)$/);
     if (numbered) {
-      paragraphs.push(new Paragraph({ text: `${numbered[1]}. ${numbered[2]}`, spacing: { after: 80 } }));
+      blocks.push(new Paragraph({ text: `${numbered[1]}. ${stripInlineMarkdown(numbered[2])}`, spacing: { after: 90 } }));
       continue;
     }
-    paragraphs.push(new Paragraph({
-      children: [new TextRun({ text: clean, font: FONT, size: 21, color: '263746' })],
-      spacing: { after: 120, line: 300 },
+    blocks.push(new Paragraph({
+      children: [new TextRun({ text: stripInlineMarkdown(clean), font: FONT, size: 21, color: '263746' })],
+      spacing: { after: 130, line: 310 },
       alignment: 'both',
     }));
   }
-  if (!hasTitle) paragraphs.unshift(new Paragraph({ text: title, heading: HeadingLevel.TITLE }));
-  return paragraphs;
+  if (!hasTitle) blocks.unshift(new Paragraph({ text: title, heading: HeadingLevel.TITLE }));
+  return blocks;
 }
 
 export async function makeProposalWord(text: string): Promise<Buffer> {
