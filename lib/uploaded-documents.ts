@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { parseDocument, type Grid } from './document-parser';
 import { analyseDocument, type DocumentAnalysis } from './accounting-engine';
 import { createSupabaseAdminClient } from './supabase/admin';
+import { extractPdfWithAdobe } from './adobe-pdf-extract';
 
 export type ScanStatus = 'AI analyzed' | 'Extracted for review' | 'Failed';
 
@@ -76,7 +77,19 @@ export async function scanUploadedDocument(input: {
   mimeType: string;
   bytes: Buffer;
 }) {
-  const parsed = await parseDocument(input.filename, input.mimeType, input.bytes);
+  let parsed = await parseDocument(input.filename, input.mimeType, input.bytes);
+  const isPdf = input.filename.toLowerCase().endsWith('.pdf') || input.mimeType === 'application/pdf';
+  const adobeConfigured = Boolean(process.env.ADOBE_CLIENT_ID?.trim() && process.env.ADOBE_CLIENT_SECRET?.trim());
+  if (isPdf && adobeConfigured) {
+    try {
+      const adobe = await extractPdfWithAdobe(input.bytes);
+      parsed = { ...parsed, text: adobe.text, grid: adobe.grid.length ? adobe.grid : parsed.grid, rowCount: adobe.grid.length || parsed.rowCount, warnings: [...parsed.warnings, 'PDF enhanced with Adobe PDF Extract. Confirm extracted figures against the source document.'] };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Adobe extraction failed.';
+      parsed = { ...parsed, warnings: [...parsed.warnings, `Adobe extraction was unavailable; local PDF extraction was used instead. ${reason}`] };
+      console.warn('Adobe PDF extraction fallback:', reason);
+    }
+  }
   const analysis = analyseDocument(parsed.grid, [...parsed.warnings]);
   const { summary, keyFields, transactions, status } = summarise(input.filename, analysis, parsed.grid.length);
 

@@ -115,7 +115,7 @@ export default function AssistantDocumentAction({ clients, onScan, onStatus }: P
       )}
       {!busy && (
         <div className="mt-2 flex items-center gap-1.5 text-[10px] text-teal-700">
-          <UploadCloud size={11} /> PDF, Excel, CSV and TXT · figures calculated on the server
+          <UploadCloud size={11} /> PDFs use Adobe extraction when enabled; figures are still checked on the server
         </div>
       )}
     </div>
