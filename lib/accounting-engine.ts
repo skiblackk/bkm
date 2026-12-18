@@ -125,7 +125,7 @@ function detectCurrency(grid: Grid) {
 
 /** Pull a running balance out of the last numeric column, when present. */
 function isBalanceHeader(header: string[]) {
-  return findColumn(header, /^\s*(running\s*)?(balance|bal)\s*$/i);
+  return findColumn(header, /^\s*(running\s*)?(balance|bal)(?:\s*\([^)]*\))?\s*$/i);
 }
 
 type ColumnMap = { date: number; description: number; account: number; debit: number; credit: number; amount: number; balance: number };
@@ -135,8 +135,8 @@ function mapColumns(header: string[]): ColumnMap {
     date: findColumn(header, /date|posted|value\s*date/i),
     description: findColumn(header, /description|details|narration|particulars|memo/i),
     account: findColumn(header, /account|ledger|nominal|code/i),
-    debit: findColumn(header, /debit|\bdr\b/i),
-    credit: findColumn(header, /credit|\bcr\b/i),
+    debit: findColumn(header, /debit|money\s*out|withdrawal|payment\s*out|\bdr\b/i),
+    credit: findColumn(header, /credit|money\s*in|deposit|payment\s*in|\bcr\b/i),
     amount: findColumn(header, /amount|value|net/i),
     balance: isBalanceHeader(header),
   };
@@ -195,6 +195,7 @@ function extractLedger(grid: Grid): { ledger: LedgerRow[]; columns: string[]; sk
       }
     }
 
+    if (/^(opening balance|balance b\/?f|brought forward|closing balance|balance c\/?f|carried forward)$/i.test(description.trim())) continue;
     const hasMoney = debit !== 0 || credit !== 0 || (balance !== null && balance !== 0);
     if (!hasMoney) { skipped += 1; continue; }
     if (!date && !description && !account) { skipped += 1; continue; }
@@ -299,7 +300,7 @@ function statementsFromTrialBalance(grid: Grid): { statements: Statements; used:
  * built from what the document actually supports: cash movement, categorised
  * income and expenditure, and a balance-sheet view of the closing position.
  */
-function statementsFromLedger(ledger: LedgerRow[], opening: number | null, currency: string): Statements {
+function statementsFromLedger(ledger: LedgerRow[], opening: number | null, currency: string, closingOverride: number | null = null): Statements {
   const statements: Statements = { assets: [], liabilities: [], equity: [], revenue: [], expenses: [], totals: { assets: 0, liabilities: 0, equity: 0, revenue: 0, expenses: 0, netProfit: 0, balanceCheck: 0 } };
   const buckets = new Map<string, number>();
   let revenue = 0;
@@ -322,8 +323,9 @@ function statementsFromLedger(ledger: LedgerRow[], opening: number | null, curre
   }
 
   const netProfit = revenue - expenses;
-  const closing = ledger.length ? ledger[ledger.length - 1].balance : null;
-  const openingBalance = opening ?? (closing !== null && ledger.length ? closing - (revenue - expenses) : null);
+  const closing = closingOverride ?? (ledger.length ? ledger[ledger.length - 1].balance : null);
+  const netCashMovement = ledger.reduce((sum, row) => sum + row.credit - row.debit, 0);
+  const openingBalance = opening ?? (closing !== null && ledger.length ? closing - netCashMovement : null);
 
   for (const [label, amount] of Array.from(buckets.entries()).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 25)) {
     if (amount >= 0) statements.expenses.push({ label, amount });
@@ -342,7 +344,7 @@ function statementsFromLedger(ledger: LedgerRow[], opening: number | null, curre
     revenue,
     expenses,
     netProfit,
-    balanceCheck: (closing ?? 0) - ((openingBalance ?? 0) + netProfit),
+    balanceCheck: closing !== null && openingBalance !== null ? closing - (openingBalance + netCashMovement) : 0,
   };
   return statements;
 }
@@ -380,12 +382,20 @@ export function analyseDocument(grid: Grid, warnings: string[] = []): DocumentAn
   }
 
   const openingRow = grid.find((row) => /opening balance|balance b\/?f|brought forward/i.test(row.join(' ')));
-  const opening = openingRow ? (parseAmount(openingRow.join(' ').replace(/opening balance|balance b\/?f|brought forward/gi, '')) ?? null) : null;
-  const statements = statementsFromLedger(ledger, opening, currency);
-  const closing = ledger.length ? ledger[ledger.length - 1].balance : null;
+  const balanceColumn = mapColumns(normaliseHeader(header)).balance;
+  const openingValue = openingRow
+    ? (balanceColumn > -1 ? parseAmount(openingRow[balanceColumn] ?? '') : parseAmount(openingRow[openingRow.length - 1] ?? ''))
+    : null;
+  const opening = openingValue ?? null;
+  const closingRow = grid.find((row) => /closing balance|balance c\/?f|carried forward/i.test(row.join(' ')));
+  const closingValue = closingRow
+    ? (balanceColumn > -1 ? parseAmount(closingRow[balanceColumn] ?? '') : parseAmount(closingRow[closingRow.length - 1] ?? ''))
+    : null;
+  const closing = closingValue ?? (ledger.length ? ledger[ledger.length - 1].balance : null);
+  const statements = statementsFromLedger(ledger, opening, currency, closing);
   const balanceDifference = Number((creditTotal - debitTotal - (opening !== null && closing !== null ? closing - opening : 0)).toFixed(2));
 
-  if (columns.length && findColumn(columns, /debit/i) === -1 && findColumn(columns, /credit/i) === -1) {
+  if (columns.length && findColumn(columns, /debit|money\s*out|withdrawal|payment\s*out|\bdr\b/i) === -1 && findColumn(columns, /credit|money\s*in|deposit|payment\s*in|\bcr\b/i) === -1) {
     allWarnings.push('This document has a single amount column rather than separate debit and credit columns, so income and expenditure were classified from the descriptions.');
   }
   const unattributed = ledger.filter((row) => !classify(`${row.account} ${row.description}`)).length;

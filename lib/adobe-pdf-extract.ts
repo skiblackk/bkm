@@ -11,23 +11,28 @@ function makeGrid(elements: AdobeElement[]): Grid {
   const tableCells = new Map<string, Map<number, string>>();
   for (const element of elements) {
     const path = element.Path ?? '';
-    const row = path.match(/\/TR\[(\d+)\]/i);
-    const cell = path.match(/\/(?:TD|TH)\[(\d+)\]/i);
-    if (!row || !cell || !path.includes('/Table')) continue;
-    const rowIndex = Number(row[1]);
-    const cellIndex = Number(cell[1]);
+    const row = path.match(/\/TR(?:\[(\d+)\])?(?:\/|$)/i);
+    const cell = path.match(/\/(?:TD|TH)(?:\[(\d+)\])?(?:\/|$)/i);
+    if (!row || !cell || !/\/Table(?:\[\d+\])?(?:\/|$)/i.test(path)) continue;
+    // Adobe omits the index for the first row/cell and numbers later ones from 2.
+    const rowIndex = row[1] ? Number(row[1]) : 1;
+    const cellIndex = cell[1] ? Number(cell[1]) : 1;
     const cells = tableCells.get(String(rowIndex)) ?? new Map<number, string>();
-    cells.set(cellIndex, element.Text ?? '');
+    const current = cells.get(cellIndex) ?? '';
+    cells.set(cellIndex, [current, element.Text ?? ''].filter(Boolean).join(' '));
     tableCells.set(String(rowIndex), cells);
   }
   if (tableCells.size) {
-    return Array.from(tableCells.entries())
+    const rows = Array.from(tableCells.entries())
       .sort(([a], [b]) => Number(a) - Number(b))
       .map(([, cells]) => {
         const max = Math.max(...Array.from(cells.keys()));
-        return Array.from({ length: max + 1 }, (_, index) => cells.get(index) ?? '');
+        return Array.from({ length: max }, (_, index) => cells.get(index + 1) ?? '');
       })
       .filter((row) => row.some((value) => value.trim()));
+    const width = Math.max(...rows.map((row) => row.length));
+    const blankColumns = Array.from({ length: width }, (_, col) => col).filter((col) => rows.every((row) => !(row[col] ?? '').trim()));
+    return rows.map((row) => row.filter((_value, col) => !blankColumns.includes(col)));
   }
   const lines = elements.map((element) => element.Text?.trim() ?? '').filter(Boolean);
   return lines.map((line) => [line]);
