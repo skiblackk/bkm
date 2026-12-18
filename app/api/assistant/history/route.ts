@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getDemoSession, hasPermission } from '@/lib/auth';
 import {
-  appendMessages, archiveConversation, latestConversation, listConversations,
+  appendMessages, deleteConversation, latestConversation, listConversations,
   loadMessages, ownsConversation, startConversation,
 } from '@/lib/conversations';
 
@@ -79,14 +79,14 @@ export async function POST(request: Request) {
   }
 }
 
-/** Archiving, not deleting: a conversation is a record of what someone was told. */
+/** Permanently delete only the signed-in user's assistant conversation and messages. */
 export async function DELETE(request: Request) {
   const auth = await requireSession();
   if ('error' in auth) return auth.error;
   const conversationId = new URL(request.url).searchParams.get('conversationId');
   if (!conversationId) return NextResponse.json({ error: 'Which conversation?' }, { status: 400 });
-  const archived = await archiveConversation(auth.session.account, conversationId, 'assistant');
-  return archived
-    ? NextResponse.json({ message: 'Conversation removed from your list. The record is kept.' })
-    : NextResponse.json({ error: 'That conversation could not be archived.' }, { status: 404 });
+  const deleted = await deleteConversation(auth.session.account, conversationId, 'assistant');
+  return deleted
+    ? NextResponse.json({ deleted: true })
+    : NextResponse.json({ error: 'That conversation could not be deleted.' }, { status: 404 });
 }

@@ -176,3 +176,17 @@ export async function archiveConversation(profileId: string, conversationId: str
     .eq('profile_id', profileId);
   return !error;
 }
+
+/** Permanently delete one conversation and its messages, after checking ownership. */
+export async function deleteConversation(profileId: string, conversationId: string, surface: Surface): Promise<boolean> {
+  const admin = db();
+  if (!admin || !(await ownsConversation(profileId, conversationId, surface))) return false;
+  const { error: messagesError } = await admin.from('ai_messages').delete().eq('conversation_id', conversationId);
+  if (messagesError) {
+    console.error('[conversations] could not delete messages:', messagesError.message);
+    return false;
+  }
+  const { error } = await admin.from('ai_conversations').delete().eq('id', conversationId).eq('profile_id', profileId).eq('surface', surface);
+  if (error) console.error('[conversations] could not delete conversation:', error.message);
+  return !error;
+}
