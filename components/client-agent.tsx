@@ -1,9 +1,14 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Bot, CheckCircle2, Loader2, Send, Sparkles, TriangleAlert, Undo2, X, History, Plus } from 'lucide-react';
+import { Bot, CheckCircle2, Loader2, Send, Sparkles, TriangleAlert, Undo2, X, History, Plus, Trash2 } from 'lucide-react';
+import RegisterFindingsTable from './register-findings-table';
+import AiActivityPanel from './ai-activity-panel';
+import AssistantMemories from './assistant-memories';
+import type { RegisterRecordOutput } from '@/lib/ai/schemas';
 
-type Msg = { role: 'user' | 'assistant'; content: string };
+type RegisterSummary = { totalClients: number; filed: number; needsReview: number; broken: number };
+type Msg = { role: 'user' | 'assistant'; content: string; registerRecords?: RegisterRecordOutput[]; registerSummary?: RegisterSummary | null; registerReview?: boolean; preparedAt?: string; activityId?: string | null };
 
 type Proposal = {
   action: string;
@@ -40,6 +45,7 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [history, setHistory] = useState<Array<{ id: string; title: string; updatedAt: string; messageCount: number }>>([]);
   const [showHistory, setShowHistory] = useState(false);
+  const [showActivity, setShowActivity] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
 
   /**
@@ -61,9 +67,12 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
       const latest = await latestResponse.json();
       if (latest?.conversationId && Array.isArray(latest.messages) && latest.messages.length) {
         setConversationId(latest.conversationId);
-        setMessages(latest.messages.map((message: { role: string; content: string; metadata?: { proposal?: Proposal } | null }) => ({
+        setMessages(latest.messages.map((message: { role: string; content: string; metadata?: { proposal?: Proposal; registerRecords?: RegisterRecordOutput[]; registerSummary?: RegisterSummary | null } | null }) => ({
           role: message.role === 'user' ? 'user' as const : 'assistant' as const,
           content: message.content,
+          registerRecords: message.metadata?.registerRecords,
+          registerSummary: message.metadata?.registerSummary,
+          registerReview: Array.isArray(message.metadata?.registerRecords),
         })));
         // A proposal that was waiting to be confirmed is still waiting — but only
         // the last one. Older cards in a reopened conversation describe turns that
@@ -89,13 +98,27 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
       const payload = await response.json();
       if (!response.ok) return;
       setConversationId(payload.conversationId ?? id);
-      setMessages((payload.messages ?? []).map((message: { role: string; content: string }) => ({
+      setMessages((payload.messages ?? []).map((message: { role: string; content: string; metadata?: { registerRecords?: RegisterRecordOutput[]; registerSummary?: RegisterSummary | null } | null }) => ({
         role: message.role === 'user' ? 'user' as const : 'assistant' as const,
         content: message.content,
+        registerRecords: message.metadata?.registerRecords,
+        registerSummary: message.metadata?.registerSummary,
+        registerReview: Array.isArray(message.metadata?.registerRecords),
       })));
     } catch {
       setError('That conversation could not be opened.');
     }
+  };
+
+  const deleteConversationFromHistory = async (id: string, title: string) => {
+    if (!window.confirm(`Permanently delete “${title}” and its messages?`)) return;
+    try {
+      const response = await fetch(`/api/agent?conversationId=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error ?? 'Delete failed.');
+      setHistory((items) => items.filter((item) => item.id !== id));
+      if (conversationId === id) { setConversationId(null); setMessages([{ role: 'assistant', content: 'Tell me about the organisation and I will file it. Start with the name — for example "Harbour Logistics Ltd". I will ask for the rest, including whether BKM services them or pays them.' }]); setProposals([]); }
+    } catch (caught) { setError(caught instanceof Error ? caught.message : 'That conversation could not be deleted.'); }
   };
 
   const startNew = () => {
@@ -131,7 +154,14 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
         setError(payload.error ?? 'The agent could not answer.');
         return;
       }
-      setMessages((items) => [...items, { role: 'assistant', content: payload.reply || 'I did not have a reply.' }]);
+      setMessages((items) => [...items, {
+        role: 'assistant', content: payload.reply || 'I did not have a reply.',
+        registerRecords: payload.records,
+        registerSummary: payload.registerSummary ?? null,
+        registerReview: payload.registerReview === true,
+        preparedAt: payload.registerReview ? new Date().toISOString() : undefined,
+        activityId: payload.activityId ?? null,
+      }]);
       if (payload.conversationId) setConversationId(payload.conversationId);
       /* Replace, never append.
        *
@@ -156,7 +186,7 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
       const response = await fetch('/api/agent', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ proposal }),
+        body: JSON.stringify({ proposal, conversationId }),
       });
       const payload = await response.json();
       if (!response.ok) {
@@ -205,14 +235,17 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
         {aiReady === false
           ? <span className="flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800"><TriangleAlert size={11} /> No model</span>
           : <span className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-700"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Live</span>}
-        <button type="button" data-testid="agent-history-toggle" onClick={() => setShowHistory((value) => !value)} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-teal-300 hover:text-teal-700">
+        <button type="button" data-testid="agent-history-toggle" onClick={() => { setShowHistory((value) => !value); setShowActivity(false); }} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-teal-300 hover:text-teal-700">
           <History size={12} /> Past chats{history.length ? ` (${history.length})` : ''}
         </button>
+        <button type="button" onClick={() => { setShowActivity((value) => !value); setShowHistory(false); }} className="rounded-md border border-line bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-teal-300 hover:text-teal-700">Activity</button>
         <button type="button" data-testid="agent-new-chat" onClick={startNew} className="flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-teal-300 hover:text-teal-700">
           <Plus size={12} /> New
         </button>
       </div>
     </div>
+
+    <div className="border-b border-line bg-white px-4 py-2"><AssistantMemories assistant="register" /></div>
 
     {showHistory && (
       <div data-testid="agent-history" className="border-b border-line bg-canvas px-5 py-3">
@@ -221,16 +254,17 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
         ) : (
           <ul className="max-h-56 space-y-1 overflow-y-auto">
             {history.map((item) => (
-              <li key={item.id}>
+              <li key={item.id} className="flex items-center gap-1">
                 <button
                   type="button"
                   data-testid="agent-history-item"
                   onClick={() => void openConversation(item.id)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-md border px-2.5 py-2 text-left text-[11px] transition ${item.id === conversationId ? 'border-teal-300 bg-white font-semibold text-teal-800' : 'border-transparent bg-white/60 text-slate-600 hover:border-line hover:bg-white'}`}
+                  className={`flex min-w-0 flex-1 items-center justify-between gap-3 rounded-md border px-2.5 py-2 text-left text-[11px] transition ${item.id === conversationId ? 'border-teal-300 bg-white font-semibold text-teal-800' : 'border-transparent bg-white/60 text-slate-600 hover:border-line hover:bg-white'}`}
                 >
                   <span className="min-w-0 flex-1 truncate">{item.title}</span>
                   <span className="shrink-0 text-[10px] text-slate-400">{item.messageCount} message{item.messageCount === 1 ? '' : 's'}</span>
                 </button>
+                <button type="button" aria-label={`Delete ${item.title}`} title="Delete conversation" onClick={() => void deleteConversationFromHistory(item.id, item.title)} className="rounded p-2 text-slate-400 hover:bg-red-50 hover:text-red-700"><Trash2 size={13} /></button>
               </li>
             ))}
           </ul>
@@ -238,14 +272,17 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
       </div>
     )}
 
+    {showActivity && <div className="border-b border-line bg-canvas p-4"><AiActivityPanel assistant="register" /></div>}
+
     <div className="flex-1 space-y-4 overflow-y-auto p-5">
       {messages.map((message, index) => (
         <div key={`${message.role}-${index}`} className={`flex gap-3 ${message.role === 'user' ? 'justify-end' : ''}`}>
-          <div className={`max-w-[88%] ${message.role === 'assistant' ? '' : 'order-1'}`}>
+          <div className={`${message.registerReview ? 'w-full' : 'max-w-[88%]'} ${message.role === 'assistant' ? '' : 'order-1'}`}>
             {message.role === 'assistant' && <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-teal-700">Register agent</div>}
             {message.role === 'user'
               ? <div className="whitespace-pre-line rounded-2xl rounded-br-sm bg-teal-700 px-4 py-3 text-sm leading-6 text-white">{message.content}</div>
               : <div className="whitespace-pre-line rounded-2xl rounded-bl-sm border border-line bg-white px-4 py-3.5 text-sm leading-6 text-slate-700 shadow-sm">{message.content}</div>}
+            {message.registerReview && <div className="mt-3"><div className="flex flex-wrap items-center justify-between gap-2"><div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">AI-prepared, pending staff review</div><div className="text-[10px] text-slate-400">{message.preparedAt ? new Date(message.preparedAt).toLocaleString() : ''}{message.activityId ? ` · Activity ${message.activityId.slice(0, 8)}` : ''}</div></div><RegisterFindingsTable records={message.registerRecords ?? []} summary={message.registerSummary} /></div>}
           </div>
         </div>
       ))}

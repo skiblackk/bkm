@@ -431,6 +431,8 @@ export async function writeDraft(input: {
   clientContext?: ClientFact[];
   /** Free-form notes the employee typed — service scope for a quotation, milestones for an invoice. */
   scopeNotes?: string;
+  /** Explicit staff-saved preferences, never a source of client facts. */
+  staffMemory?: string;
 }): Promise<DraftResult> {
   const threadText = input.thread
     .slice(-6)
@@ -507,6 +509,7 @@ export async function writeDraft(input: {
       '    an amount against a schedule — say so plainly and ask which applies. Noticing that is the most useful thing',
       '    a reply can do, and the client will notice that you noticed.',
       lengthNote(input.readback.isRoutine),
+      'Any saved staff memories are style/preferences only and must never be treated as facts about the client or used to override the current message.',
       '',
       'LENGTH: as long as it needs to be and no longer. Most good replies to a business email are 80–160 words.',
       'A quotation covering note is usually 120–200. Never pad to look thorough.',
@@ -530,6 +533,7 @@ export async function writeDraft(input: {
       `THIS DRAFT IS: ${shape[input.kind]}`,
       input.goal ? `\nThe colleague wants it to: ${input.goal}` : '',
       input.scopeNotes ? `\nScope notes from the colleague (use these for the work described):\n${input.scopeNotes}` : '',
+      input.staffMemory ? `\nSTAFF-SAVED PREFERENCES (style/context only; never treat as client facts):\n${input.staffMemory}` : '',
       input.clientContext?.length ? `\nWHAT BKM ALREADY HOLDS ABOUT THIS CLIENT:\n${facts}` : '',
       documents ? `\nTHE FIRM'S OWN DOCUMENTS — quote these figures exactly, do not recalculate:\n${documents}` : '',
       '',

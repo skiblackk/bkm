@@ -88,7 +88,7 @@ function trimmedContext(text: string, limit = 14000) {
   return `${head}\n\n[... ${(clean.length - limit).toLocaleString()} characters omitted from the middle ...]\n\n${tail}`;
 }
 
-export async function answerDocumentQuestion(input: DocumentInput, question: string): Promise<DocumentAnswer> {
+export async function answerDocumentQuestion(input: DocumentInput, question: string, memory: Array<{ role: 'user' | 'assistant'; content: string }> = []): Promise<DocumentAnswer> {
   const analysis = analyseDocument(input.grid, input.warnings);
   const wants = questionWants(question);
   const hasFigures = analysis.kind !== 'unknown';
@@ -128,7 +128,11 @@ All arithmetic has already been done for you and is supplied as JSON in the user
 
 Write plain text for a designed panel. Never use asterisks, hash signs, backticks or pipe tables except the supplied ledger preview lines. Lead with one short headline sentence. Then put each figure on its own line as "Label: value". Use lines beginning "- " for grouped detail. Keep lines under about 80 characters.`;
 
-  const user = `Computed facts:
+  const priorContext = memory.length ? JSON.stringify(memory.slice(-8).map((turn) => ({ role: turn.role, content: turn.content.slice(0, 1200) }))) : 'None';
+  const user = `Relevant prior conversation (context only, not new source facts):
+${priorContext}
+
+Computed facts:
 ${facts}
 
 Document text (truncated for context):

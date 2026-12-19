@@ -4,6 +4,8 @@ import { getDemoSession, hasPermission, type DemoSession } from '@/lib/auth';
 import { executeTool, TOOL_SPECS, resolvePeriod } from '@/lib/copilot-tools';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { getAiProvider, resolveModel, aiStatus, chatCompletionsUrl } from '@/lib/ai-provider';
+import { deleteConversation } from '@/lib/conversations';
+import { memoryContext } from '@/lib/ai/memories';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -237,11 +239,23 @@ export async function GET(request: Request) {
   const conversationId = new URL(request.url).searchParams.get('conversationId');
   const admin = db();
   if (conversationId) {
+    const { data: owned } = await admin.from('ai_conversations').select('id').eq('id', conversationId).eq('profile_id', session.account).eq('surface', 'copilot').maybeSingle();
+    if (!owned) return NextResponse.json({ error: 'Conversation not found.' }, { status: 404 });
     const { data: messages } = await admin.from('ai_messages').select('id, role, content, created_at').eq('conversation_id', conversationId).order('created_at');
     return NextResponse.json({ messages: messages ?? [] });
   }
   const { data: conversations } = await admin.from('ai_conversations').select('id, title, created_at').eq('profile_id', session.account).eq('surface', 'copilot').order('created_at', { ascending: false }).limit(20);
   return NextResponse.json({ conversations: conversations ?? [], ai: status });
+}
+
+export async function DELETE(request: Request) {
+  const session = await getDemoSession();
+  if (!session) return NextResponse.json({ error: 'Sign-in is required.' }, { status: 401 });
+  if (!hasPermission(session, 'use_assistant')) return NextResponse.json({ error: 'Permission required: use_assistant.' }, { status: 403 });
+  const conversationId = new URL(request.url).searchParams.get('conversationId');
+  if (!conversationId) return NextResponse.json({ error: 'Which conversation?' }, { status: 400 });
+  const deleted = await deleteConversation(session.account, conversationId, 'copilot');
+  return deleted ? NextResponse.json({ deleted: true }) : NextResponse.json({ error: 'That conversation could not be deleted.' }, { status: 404 });
 }
 
 export async function POST(request: Request) {
@@ -266,10 +280,14 @@ export async function POST(request: Request) {
       conversationId = created?.id ?? null;
     }
 
+    const savedMemory = await memoryContext(session.account, 'copilot');
+    const modelHistory = savedMemory
+      ? [...history, { role: 'assistant', content: `Staff-saved preferences/context, not business-source facts:\n${savedMemory}` }]
+      : history;
     let answer: CopilotAnswer | null = null;
     let engineError: string | null = null;
     try {
-      answer = await llmAnswer(question, session, history);
+      answer = await llmAnswer(question, session, modelHistory);
     } catch (error) {
       // Never swallow this: a silent fallback is how a deterministic router
       // gets mistaken for a live model. Log it and report it to the caller.
@@ -278,7 +296,7 @@ export async function POST(request: Request) {
       answer = null;
     }
     if (!answer) {
-      answer = await routeQuestion(question, session, history.map((h) => h.content));
+      answer = await routeQuestion(question, session, modelHistory.map((h) => h.content));
       if (engineError) {
         answer.engineError = engineError;
         /* Say that the answer is not from the model, and say it first — but do

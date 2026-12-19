@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import { createTask, getSnapshot, updateTask } from '@/lib/data-access';
 import { z } from 'zod';
-import { appendMessages, startConversation } from '@/lib/conversations';
+import { appendMessages, ownsConversation, recentHistory, startConversation } from '@/lib/conversations';
 import { hasPermission, requirePermission } from '@/lib/auth';
 import { askCeoCopilot } from '@/lib/ceo-copilot';
 import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
 import { getUploadedDocument } from '@/lib/uploaded-documents';
 import { answerDocumentQuestion } from '@/lib/document-analysis';
+import { memoryContext } from '@/lib/ai/memories';
 
 const schema = z.object({
   question: z.string().min(2).max(2000),
@@ -33,7 +34,16 @@ export async function POST(request: Request) {
     // panel no longer discards the conversation. A storage problem must never
     // withhold the answer itself, so failures here are logged and ignored.
     let conversationId = incomingId ?? null;
+    if (conversationId && !(await ownsConversation(session.account, conversationId, 'assistant'))) {
+      return NextResponse.json({ error: 'That conversation is not available to this account.' }, { status: 404 });
+    }
     if (!conversationId) conversationId = await startConversation(session.account, 'assistant', question);
+    const memory = conversationId ? await recentHistory(session.account, conversationId, 'assistant', 10) : [];
+    const staffMemoryText = await memoryContext(session.account, 'work');
+    const contextMemory = [
+      ...(staffMemoryText ? [{ role: 'assistant' as const, content: `Saved staff memory (preferences/context; not a source of business facts):\n${staffMemoryText}` }] : []),
+      ...memory,
+    ];
     const remember = async (answer: string, metadata?: Record<string, unknown> | null) => {
       if (!conversationId) return;
       await appendMessages(conversationId, [
@@ -47,7 +57,7 @@ export async function POST(request: Request) {
     if (documentId) {
       const document = await getUploadedDocument(documentId, session.account);
       if (!document) return NextResponse.json({ error: 'That document is no longer available. Upload it again and ask in the same conversation.' }, { status: 404 });
-      const result = await answerDocumentQuestion({ filename: document.filename, text: document.extractedText, grid: document.grid, warnings: document.warnings }, question);
+      const result = await answerDocumentQuestion({ filename: document.filename, text: document.extractedText, grid: document.grid, warnings: document.warnings }, question, contextMemory);
       await remember(result.answer, { tool: 'document_analysis' });
       return NextResponse.json({
         conversationId,
@@ -76,7 +86,7 @@ export async function POST(request: Request) {
       await remember(`I marked “${task.title}” as Completed in the task register.`, { tool: 'complete_task' });
       return NextResponse.json({ conversationId, answer: `I marked “${task.title}” as Completed in the task register.`, tool: 'complete_task', recordCount: snapshot?.tasks.length ?? 0, source: 'assistant action' });
     }
-    const result = await askCeoCopilot(question, session);
+    const result = await askCeoCopilot(question, session, contextMemory);
     const documentDraft = /\b(draft|write|prepare|create|build|generate|compose)\b/i.test(question)
       && /\b(proposal|quotation|quote|cost proposal)\b/i.test(question);
     const tool = documentDraft ? 'proposal_quotation_draft' : 'live_grounded_copilot';

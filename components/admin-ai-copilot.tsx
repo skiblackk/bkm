@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { BrainCircuit, CheckCircle2, History, Loader2, Lock, Plus, Send, Sparkles, Table2, X } from 'lucide-react';
+import { BrainCircuit, CheckCircle2, History, Loader2, Lock, Plus, Send, Sparkles, Table2, X, Trash2 } from 'lucide-react';
 import AiAnswer from './ai-answer';
+import AssistantMemories from './assistant-memories';
 
 type TraceItem = { tool: string; summary: string; denied?: boolean; requiresConfirmation?: boolean; draft?: unknown };
 type Message = { role: 'user' | 'assistant'; content: string; toolTrace?: TraceItem[]; scope?: string[]; followUps?: string[]; engine?: string };
@@ -70,6 +71,15 @@ export default function AdminAiCopilot() {
     } finally { setBusy(false); }
   };
 
+  const deleteChat = async (id: string, title: string) => {
+    if (!window.confirm(`Permanently delete “${title || 'Conversation'}” and its messages?`)) return;
+    const response = await fetch(`/api/copilot?conversationId=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) { setError(result.error ?? 'Conversation could not be deleted.'); return; }
+    setConversations((items) => items.filter((item) => item.id !== id));
+    if (conversationId === id) { setConversationId(null); setMessages([]); }
+  };
+
   return (
     <section className="rounded-2xl border border-navy/15 bg-white p-5 shadow-deep">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -84,13 +94,18 @@ export default function AdminAiCopilot() {
         </div>
       </div>
 
+      <div className="mt-3"><AssistantMemories assistant="copilot" /></div>
+
       {showHistory && (
         <div className="mt-3 rounded-xl border border-line bg-canvas/50 p-3">
           <div className="text-[10px] font-bold uppercase tracking-[0.1em] text-slate-400">Recent conversations</div>
           {conversations.length === 0 && <div className="mt-2 text-xs text-slate-500">No conversations yet.</div>}
           <div className="mt-2 space-y-1">
             {conversations.map((c) => (
-              <button key={c.id} type="button" onClick={() => void openConversation(c.id)} className="block w-full truncate rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-slate-600 hover:bg-gold/10">{c.title || 'Conversation'}</button>
+              <div key={c.id} className="flex items-center gap-1">
+                <button type="button" onClick={() => void openConversation(c.id)} className="min-w-0 flex-1 truncate rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-slate-600 hover:bg-gold/10">{c.title || 'Conversation'}</button>
+                <button type="button" onClick={() => void deleteChat(c.id, c.title)} aria-label={`Delete ${c.title || 'conversation'}`} title="Delete conversation" className="rounded p-2 text-slate-400 hover:bg-red-50 hover:text-red-700"><Trash2 size={13}/></button>
+              </div>
             ))}
           </div>
         </div>

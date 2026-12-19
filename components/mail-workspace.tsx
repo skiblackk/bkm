@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { PageTitle } from './ui';
 import MailInbox from './mail-inbox';
+import AssistantMemories from './assistant-memories';
 
 /**
  * BKM Mail.
@@ -502,6 +503,7 @@ export default function MailWorkspace() {
           </button>
         )}
       />
+      <AssistantMemories assistant="mail" />
 
       {notice && (
         <div className="flex items-start gap-2 rounded-lg border border-teal-200 bg-teal-50 p-3 text-xs text-teal-800">

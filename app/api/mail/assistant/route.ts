@@ -9,6 +9,7 @@ import { mailContextFor, recentFirmDocuments } from '@/lib/mail/context';
 import { attachmentPrompt, readAttachments } from '@/lib/mail/attachments';
 import { renderStoredPdf } from '@/lib/quotation-service';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
+import { memoryContext } from '@/lib/ai/memories';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -438,6 +439,7 @@ export async function POST(request: Request) {
     }
 
     /* STEP TWO — write, to a stated standard, from the reading and the records. */
+    const savedStaffMemory = await memoryContext(session.staffId, 'mail');
     const draft = await writeDraft({
       readback,
       // A covering letter goes out as a fresh message. Passing the inbound thread
@@ -450,6 +452,7 @@ export async function POST(request: Request) {
       firmDocuments: documentsForWriter,
       clientContext: context.facts,
       scopeNotes,
+      staffMemory: savedStaffMemory,
     });
 
     // Recipients are taken from the thread, never from the model: a drafted

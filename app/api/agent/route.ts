@@ -7,7 +7,11 @@ import { createClient, updateClient } from '@/lib/data-access';
 import { addServiceCharge } from '@/lib/data-access';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { recordAudit } from '@/lib/data-access';
-import { appendMessages, latestConversation, listConversations, loadMessages, ownsConversation, startConversation, type StoredMessage } from '@/lib/conversations';
+import { appendMessages, deleteConversation, latestConversation, listConversations, loadMessages, ownsConversation, startConversation, type StoredMessage } from '@/lib/conversations';
+import { registerHealthSummary, structuredRegisterFindings } from '@/lib/ai/register-output';
+import { REGISTER_ASSISTANT_PROMPT } from '@/lib/ai/prompts/register';
+import { recordAiActivity } from '@/lib/ai/activity';
+import { memoryContext } from '@/lib/ai/memories';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -155,12 +159,14 @@ async function persistTurn(
   history: Array<{ role: 'user' | 'assistant'; content: string }>,
   reply: string,
   proposal: AgentProposal | null,
+  registerRecords: ReturnType<typeof structuredRegisterFindings> = [],
+  registerSummary: ReturnType<typeof registerHealthSummary> | null = null,
 ) {
   if (!conversationId) return;
   const lastUser = [...history].reverse().find((entry) => entry.role === 'user');
   await appendMessages(conversationId, [
     ...(lastUser ? [{ role: 'user' as const, content: lastUser.content }] : []),
-    { role: 'assistant' as const, content: reply, metadata: proposal ? { proposal } : null },
+    { role: 'assistant' as const, content: reply, metadata: proposal || registerRecords.length || registerSummary ? { ...(proposal ? { proposal } : {}), ...(registerRecords.length || registerSummary ? { registerRecords, registerSummary } : {}) } : null },
   ]);
 }
 
@@ -202,6 +208,17 @@ export async function GET(request: Request) {
     canWrite: auth.session.isAdmin || hasPermission(auth.session, 'manage_clients'),
     conversations,
   });
+}
+
+export async function DELETE(request: Request) {
+  const auth = await requireAgentSession();
+  if ('error' in auth) return auth.error;
+  const conversationId = new URL(request.url).searchParams.get('conversationId');
+  if (!conversationId) return NextResponse.json({ error: 'Which register-agent conversation?' }, { status: 400 });
+  const deleted = await deleteConversation(auth.session.account, conversationId, 'agent');
+  return deleted
+    ? NextResponse.json({ deleted: true })
+    : NextResponse.json({ error: 'That conversation could not be deleted.' }, { status: 404 });
 }
 
 export async function POST(request: Request) {
@@ -252,8 +269,11 @@ export async function POST(request: Request) {
     }
 
     const model = await resolveModel(provider);
-    const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
+    const savedMemory = await memoryContext(session.account, 'register');
+    const messages: ChatMessage[] = [{ role: 'system', content: `${SYSTEM_PROMPT}\n\n${REGISTER_ASSISTANT_PROMPT}${savedMemory ? `\n\nStaff memories (preferences/context only; not facts about a client):\n${savedMemory}` : ''}` }, ...history];
     const trace: Array<{ tool: string; summary: string; denied?: boolean }> = [];
+    let structuredRecords: ReturnType<typeof structuredRegisterFindings> = [];
+    let registerSummary: ReturnType<typeof registerHealthSummary> | null = null;
     let proposal: AgentProposal | null = null;
     // The model's own sentence about what it found. Kept so that running out of
     // tool rounds never costs the user the explanation — replacing it with a
@@ -308,11 +328,16 @@ export async function POST(request: Request) {
           continue;
         }
         const replyText = message.content ?? '';
-        await persistTurn(session.account, conversationId, history, replyText, proposal);
+        await persistTurn(session.account, conversationId, history, replyText, proposal, structuredRecords, registerSummary);
+        const activityId = await recordAiActivity({ assistant: 'register', action: 'agent_response', actorId: session.staffId, inputRef: { conversationId, userMessage: history.at(-1)?.content ?? '' }, output: { reply: replyText, proposals: proposal ? [proposal] : [], trace, records: structuredRecords }, metadata: { model } });
         return NextResponse.json({
           reply: replyText,
           proposals: proposal ? [proposal] : [],
           trace,
+          records: structuredRecords,
+          registerSummary,
+          registerReview: trace.some((item) => item.tool === 'client_health_report'),
+          activityId,
           model,
           conversationId,
         });
@@ -324,6 +349,10 @@ export async function POST(request: Request) {
         try { args = JSON.parse(call.function.arguments || '{}'); } catch { args = {}; }
         const result = await executeAgentTool(call.function.name, args, session);
         trace.push({ tool: result.tool, summary: result.summary, denied: result.denied });
+        if (result.tool === 'client_health_report' && result.data) {
+          structuredRecords = structuredRegisterFindings(result.data);
+          registerSummary = registerHealthSummary(result.data, structuredRecords);
+        }
         if (result.proposal) proposal = result.proposal;
         // Tool output is fed back to a model with an 8000 token/minute budget, so
         // it is capped rather than dumping whole records into the conversation.
@@ -371,11 +400,16 @@ export async function POST(request: Request) {
         : 'I gathered what I could but did not reach a conclusion. Try stating the organisation name and what BKM does for or with them.';
     }
 
-    await persistTurn(session.account, conversationId, history, reply, finalProposal);
+    await persistTurn(session.account, conversationId, history, reply, finalProposal, structuredRecords, registerSummary);
+    const activityId = await recordAiActivity({ assistant: 'register', action: 'agent_response', actorId: session.staffId, inputRef: { conversationId, userMessage: history.at(-1)?.content ?? '' }, output: { reply, proposals: finalProposal ? [finalProposal] : [], trace, records: structuredRecords }, metadata: { model } });
     return NextResponse.json({
       reply,
       proposals: finalProposal ? [finalProposal] : [],
       trace,
+      records: structuredRecords,
+      registerSummary,
+      registerReview: trace.some((item) => item.tool === 'client_health_report'),
+      activityId,
       model,
       conversationId,
     });
@@ -403,7 +437,7 @@ export async function PUT(request: Request) {
   if (!admin) return NextResponse.json({ error: 'The database is not configured.' }, { status: 503 });
 
   try {
-    const input = await request.json() as { proposal?: { action?: string; payload?: Record<string, unknown> } };
+    const input = await request.json() as { conversationId?: string; proposal?: { action?: string; label?: string; payload?: Record<string, unknown> } };
     const action = String(input.proposal?.action ?? '');
     const payload = (input.proposal?.payload ?? {}) as Record<string, unknown>;
     const actor = { id: session.staffId ?? session.account, name: session.name, role: session.role };
@@ -421,6 +455,11 @@ export async function PUT(request: Request) {
         undo_payload: entry.undoPayload ?? null,
       }).then(() => undefined, () => undefined);
     };
+    const auditApproval = async (inputRef: Record<string, unknown>, proposal: unknown, finalOutput: unknown) => recordAiActivity({
+      assistant: 'register', action: 'proposal_approved', actorId: session.staffId,
+      inputRef, originalOutput: proposal, output: finalOutput, finalOutput,
+      approvedBy: session.staffId, approvedAt: new Date().toISOString(), edited: false,
+    });
 
     if (action === 'create_client') {
       const name = str('name');
@@ -480,6 +519,7 @@ export async function PUT(request: Request) {
         actorId: actor.id, actorName: actor.name, actorRole: actor.role, action: 'agent_create_client',
         targetType: 'Client', targetId: created?.id ?? name, detail: `Agent created ${name}`, severity: 'change',
       }).catch(() => undefined);
+      await auditApproval({ conversationId: input.conversationId ?? null, action, targetId: created?.id ?? name }, input.proposal, { clientId: created?.id ?? null, name });
 
       return NextResponse.json({
         message: `${name} created and filed as ${str('relationship') === 'vendor' ? 'paid by BKM' : 'serviced by BKM'}.`,
@@ -505,6 +545,7 @@ export async function PUT(request: Request) {
         summary: `Changed ${Object.keys(patch).join(', ')} on ${before.name}`,
         reversible: true, undoPayload: { clientId, previous: before },
       });
+      await auditApproval({ conversationId: input.conversationId ?? null, action, targetId: clientId }, input.proposal, { clientId, patch });
       return NextResponse.json({ message: `${before.name} updated.`, clientId, snapshot });
     }
 
@@ -583,6 +624,7 @@ export async function PUT(request: Request) {
         action: 'agent_delete_all_clients', targetType: 'Client', targetId: 'all',
         detail: `Administrator removed all ${targets.length} client records`, severity: 'security',
       }).catch(() => undefined);
+      await auditApproval({ conversationId: input.conversationId ?? null, action, targetId: 'all' }, input.proposal, { removed: targets.length });
 
       return NextResponse.json({
         message: `All ${targets.length} client records removed. Every one can be restored.`,
@@ -663,6 +705,7 @@ export async function PUT(request: Request) {
           dedupe_key: `client-removed-${clientId}`,
         }),
       )).then(() => undefined, () => undefined);
+      await auditApproval({ conversationId: input.conversationId ?? null, action, targetId: clientId }, input.proposal, { clientId, deleted: true });
 
       return NextResponse.json({ message: `${before.name} removed. It can be restored.`, undo: { action: 'restore_client', payload: { clientId } } });
     }
