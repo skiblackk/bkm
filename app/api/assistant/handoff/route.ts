@@ -4,7 +4,7 @@ import { hasPermission, requirePermission } from '@/lib/auth';
 import { isPermissionError } from '@/lib/permissions';
 import { listConnections } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
-import { createDraft } from '@/lib/mail/gmail';
+import { createDraft, validAddress } from '@/lib/mail/gmail';
 import { makeProposalWord } from '@/lib/assistant-document-export';
 import { enqueueWorkMailHandoff, processNextWorkMailHandoff } from '@/lib/ai/handoff-queue';
 import { HandoffPayloadSchema } from '@/lib/ai/schemas';
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
     const documentBody = clean(body.documentBody, 180_000);
     const instruction = clean(body.instruction, 2000);
     if (!recipientName || !recipientEmail || !title || !documentBody) return NextResponse.json({ error: 'Add the recipient name and email, document title, and document content first.' }, { status: 400 });
-    if (!/^[^\\s@<>;,]+@[^\\s@<>;,.]+\\.[^\\s@<>;,]{2,}$/.test(recipientEmail)) return NextResponse.json({ error: 'Enter a valid recipient email address.' }, { status: 400 });
+    if (!validAddress(recipientEmail)) return NextResponse.json({ error: 'Enter a valid recipient email address.' }, { status: 400 });
     const connections = await listConnections(session.staffId);
     const own = connections.find((connection) => connection.profileId === session.staffId && connection.mailboxSlot === 'personal' && connection.status === 'connected');
     if (!own) return NextResponse.json({ error: 'Connect your personal Mail account before creating a Work handoff draft.' }, { status: 409 });
