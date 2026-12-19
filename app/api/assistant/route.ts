@@ -90,7 +90,7 @@ export async function POST(request: Request) {
     const documentDraft = /\b(draft|write|prepare|create|build|generate|compose)\b/i.test(question)
       && /\b(proposal|quotation|quote|cost proposal)\b/i.test(question);
     const tool = documentDraft ? 'proposal_quotation_draft' : 'live_grounded_copilot';
-    await remember(result.answer, { tool });
+    await remember(result.answer, { tool, evidence: result.evidence, actions: result.actions, needsData: result.needsData, model: result.model });
     return NextResponse.json({ conversationId, ...result, tool, recordCount: result.evidence.length, source: `live model ${result.model}` });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Assistant could not complete the request.';
