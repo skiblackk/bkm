@@ -20,7 +20,7 @@ function timeLabel(value: string) { const date = new Date(value); return Number.
  * Both bulk modes are scoped to this person on the server, so a request cannot
  * reach somebody else's notifications even with a valid id.
  */
-export default function NotificationCenter() {
+export default function NotificationCenter({ onNavigatePath }: { onNavigatePath?: (path: string) => void }) {
   const [open, setOpen] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [items, setItems] = useState<NotificationItem[]>([]);
@@ -47,7 +47,7 @@ export default function NotificationCenter() {
     else await load();
     setBusy(false);
   };
-  const openItem = async (item: NotificationItem) => { if (!item.isRead) await update({ notificationId: item.id, isRead: true }); if (item.linkPath) window.location.assign(item.linkPath); };
+  const openItem = async (item: NotificationItem) => { if (!item.isRead) await update({ notificationId: item.id, isRead: true }); if (item.linkPath) { if (onNavigatePath && item.linkPath.startsWith('/mail')) onNavigatePath(item.linkPath); else window.location.assign(item.linkPath); setOpen(false); } };
 
   const remove = async (id: string) => {
     /* Gone from the list immediately so the row disappears under the click;
