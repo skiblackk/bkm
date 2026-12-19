@@ -58,8 +58,14 @@ export function vapidAuthorization(endpoint: string, keys: VapidKeys): string {
   };
   const privateKey = crypto.createPrivateKey({ key: jwk, format: 'jwk' });
 
+  // Some supported Node runtimes reject a KeyObject in crypto.sign's options
+  // (they require key material rather than the wrapper object). Exporting the
+  // freshly reconstructed key as PKCS#8 PEM is portable across those runtimes.
   // JWS wants the raw r||s pair, not DER.
-  const der = crypto.sign('sha256', Buffer.from(unsigned), { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  const der = crypto.sign('sha256', Buffer.from(unsigned), {
+    key: privateKey.export({ format: 'pem', type: 'pkcs8' }),
+    dsaEncoding: 'ieee-p1363',
+  });
   return `vapid t=${unsigned}.${b64url(der)}, k=${keys.publicKey}`;
 }
 

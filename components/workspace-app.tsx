@@ -96,12 +96,12 @@ type NavItem = { id: View | 'admin'; label: string; icon: typeof Home; permissio
  * Engagements — the most table-shaped screen in the product — gives up its place.
  * Everything else stays one tap away behind the menu button.
  */
-const PHONE_BAR: Array<View | 'admin'> = ['dashboard', 'selfservice', 'mail', 'tasks', 'admin'];
+const PHONE_BAR: Array<View | 'admin'> = ['clients', 'selfservice', 'mail', 'tasks', 'admin'];
 
 /** The word each quick-bar tab shows. Long names ellipsised into "My worksp…"
  *  at 390px, which reads as a rendering fault rather than a destination. */
 const PHONE_LABEL: Partial<Record<View | 'admin', string>> = {
-  dashboard: 'Overview',
+  clients: 'Clients',
   selfservice: 'My work',
   mail: 'Mail',
   tasks: 'Tasks',
@@ -109,7 +109,6 @@ const PHONE_LABEL: Partial<Record<View | 'admin', string>> = {
 };
 
 const navItems: NavItem[] = [
-  { id: 'dashboard', label: 'Overview', icon: Home },
   { id: 'selfservice', label: 'My workspace', icon: UserCog },
   { id: 'admin', label: 'Admin command center', icon: ShieldCheck },
   { id: 'clients', label: 'Clients', icon: BriefcaseBusiness, permission: 'manage_clients' },
@@ -205,13 +204,12 @@ function WorkspaceSidebar({
     return canAccess(item);
   };
 
-  // Ungrouped items sit above the groups: Overview is where every session starts,
-  // and My workspace and the admin console are single destinations, not sections.
-  const standalone = ['dashboard', 'selfservice', 'admin'] as const;
+  // My workspace and the admin console are single destinations, not sections.
+  // The old Overview/dashboard is intentionally not a navigation destination.
 
   return (
     <nav className="mt-5 flex-1 overflow-y-auto px-3 pb-4">
-      {standalone.filter(itemAllowed).map((id) => {
+      {(['selfservice', 'admin'] as const).filter(itemAllowed).map((id) => {
         const item = byId(id);
         if (!item) return null;
         const Icon = item.icon;
@@ -1414,5 +1412,5 @@ export default function WorkspaceApp({ initialView = 'dashboard' }: { initialVie
         <div className="mx-4 mt-5 rounded-md border border-gold/25 bg-white/[0.04] px-3 py-2">
           <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-gold">BKM Operations Tab</div>
           <div className="mt-0.5 text-[9px] leading-3 text-white/35">BenKim Associates · internal</div>
-        </div><WorkspaceSidebar view={view} navigate={navigate} canAccess={canAccess} isAdmin={session.isAdmin} /><div className="border-t border-white/10 p-4"><div className="flex w-full items-center gap-3 rounded-md p-2"><Avatar initials={session.initials} color="#f4b41b" size="sm" /><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-white">{session.name}</span><span className="block truncate text-[10px] text-white/50">{session.role}</span></span></div><div className="mt-3 flex justify-center border-t border-white/10 pt-3"><BuilderCredit tone="dark" /></div></div></aside><div className="md:pl-[260px]"><header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur md:h-[78px] md:px-8"><div className="flex items-center gap-3"><button onClick={() => setSidebarOpen(true)} className="text-navy md:hidden"><Menu size={20} /></button><div className="hidden items-center gap-2 text-xs text-slate-400 sm:flex"><span className="font-bold uppercase tracking-[0.12em] text-navy">BKM Associates</span><ChevronRight size={13} /><span>{navItems.find((item) => item.id === view)?.label}</span></div></div><div className="flex items-center gap-3"><div className="hidden items-center gap-2 text-[11px] text-slate-400 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Live workspace</div><NotificationCenter />{session?.isAdmin && <ApprovalToasts />}<button onClick={requestSignOut} className="flex h-9 items-center gap-2 rounded-md border border-line bg-white px-3 text-xs font-semibold text-navy hover:border-gold"><LogOut size={14} /><span className="hidden sm:inline">Sign out</span></button></div></header><main className="animate-page-in mx-auto max-w-[1520px] px-4 pb-28 pt-5 md:px-8 md:py-9 md:pb-9" style={{ paddingBottom: 'calc(7rem + env(safe-area-inset-bottom))' }}>{renderView()}</main><nav aria-label="Quick navigation" className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white/95 shadow-deep backdrop-blur md:hidden" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}><div className="grid grid-cols-5 gap-0.5 px-1 py-1.5">{PHONE_BAR.map((id) => { const item = navItems.find((entry) => entry.id === id); if (!item || (!canAccess(item) && id !== 'admin') || (id === 'admin' && !session.isAdmin)) return null; const Icon = item.icon; const active = view === item.id; return <button key={item.id} onClick={() => navigate(item.id)} aria-current={active ? 'page' : undefined} className={`flex min-w-0 flex-col items-center gap-1 rounded-lg px-0.5 py-1.5 text-[10px] font-semibold ${active ? 'bg-canvas text-navy' : 'text-slate-400'}`}><Icon size={18} className={active ? 'text-gold' : ''} /><span className="w-full truncate text-center leading-none">{PHONE_LABEL[item.id] ?? item.label.replace(' command center', '')}</span></button>; })}</div></nav></div></div>;
+        </div><WorkspaceSidebar view={view} navigate={navigate} canAccess={canAccess} isAdmin={session.isAdmin} /><div className="border-t border-white/10 p-4"><div className="flex w-full items-center gap-3 rounded-md p-2"><Avatar initials={session.initials} color="#f4b41b" size="sm" /><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-white">{session.name}</span><span className="block truncate text-[10px] text-white/50">{session.role}</span></span></div><div className="mt-3 flex justify-center border-t border-white/10 pt-3"><BuilderCredit tone="dark" /></div></div></aside><div className="md:pl-[260px]"><header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur md:h-[78px] md:px-8"><div className="flex items-center gap-3"><button onClick={() => setSidebarOpen(true)} className="text-navy md:hidden"><Menu size={20} /></button><div className="hidden items-center gap-2 text-xs text-slate-400 sm:flex"><span className="font-bold uppercase tracking-[0.12em] text-navy">BKM Associates</span><ChevronRight size={13} /><span>{navItems.find((item) => item.id === view)?.label}</span></div></div><div className="flex items-center gap-3"><div className="hidden items-center gap-2 text-[11px] text-slate-400 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Live workspace</div><NotificationCenter />{session?.isAdmin && <ApprovalToasts />}<button onClick={requestSignOut} className="flex h-9 items-center gap-2 rounded-md border border-line bg-white px-3 text-xs font-semibold text-navy hover:border-gold"><LogOut size={14} /><span className="hidden sm:inline">Sign out</span></button></div></header><main className="animate-page-in mx-auto max-w-[1520px] px-4 pb-5 pt-5 md:px-8 md:py-9 md:pb-9" >{renderView()}</main></div></div>;
 }

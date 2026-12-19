@@ -530,6 +530,16 @@ export async function POST(request: Request) {
      */
     const admin = createSupabaseAdminClient();
     if (admin) {
+      // A drafted reply has resolved the AI's "needs reply" work item. Link the
+      // provider draft to the triage record so the same email leaves the
+      // assistant's pending queue, while remaining safely unsent in Drafts.
+      if (kind === 'reply' && messageId) {
+        const { error: triageUpdateError } = await admin.from('mail_triage')
+          .update({ draft_id: saved.draftId })
+          .eq('connection_id', connection.id)
+          .eq('provider_message_id', messageId);
+        if (triageUpdateError) console.error('Could not mark drafted reply in triage:', triageUpdateError.message);
+      }
       const draftLink = `/mail?connectionId=${encodeURIComponent(connection.id)}&message=${encodeURIComponent(messageId)}&draft=1`;
       const { error: notifyError } = await admin.from('notifications').insert({
         recipient_id: session.staffId,

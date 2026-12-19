@@ -294,21 +294,27 @@ export default function MailWorkspace() {
    * opposite problem — a panel nobody can ever find again.
    */
   const SETTINGS_OPEN_KEY = 'bkm-mail-assistant-open';
+  const SETTINGS_DISMISSED_KEY = 'bkm-mail-assistant-dismissed';
+  const [dismissed, setDismissed] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try { return window.localStorage.getItem(SETTINGS_DISMISSED_KEY) === '1'; } catch { return false; }
+  });
   const [settingsOpen, setSettingsOpen] = useState(() => {
     if (typeof window === 'undefined') return false;
-    try {
-      return window.sessionStorage.getItem(SETTINGS_OPEN_KEY) === '1';
-    } catch {
-      return false;
-    }
+    try { return window.localStorage.getItem(SETTINGS_OPEN_KEY) === '1'; } catch { return false; }
   });
   const setSettingsOpenPersisted = (open: boolean) => {
     setSettingsOpen(open);
-    try {
-      window.sessionStorage.setItem(SETTINGS_OPEN_KEY, open ? '1' : '0');
-    } catch {
-      /* storage blocked: the panel still opens and closes, it just forgets */
-    }
+    try { window.localStorage.setItem(SETTINGS_OPEN_KEY, open ? '1' : '0'); } catch { /* UI still works without storage */ }
+  };
+  const dismissAssistantSetup = () => {
+    setDismissed(true); setSettingsOpenPersisted(false);
+    try { window.localStorage.setItem(SETTINGS_DISMISSED_KEY, '1'); } catch { /* best effort */ }
+  };
+  const checkInAssistantSetup = () => {
+    setDismissed(false); setSettingsOpenPersisted(true);
+    try { window.localStorage.removeItem(SETTINGS_DISMISSED_KEY); } catch { /* best effort */ }
+    void loadSettings();
   };
   const [assistantSettings, setAssistantSettings] = useState<{
     notify_needs_reply: boolean; notify_all_mail: boolean; auto_draft: boolean;
@@ -601,7 +607,9 @@ export default function MailWorkspace() {
           on a mail screen is clutter. */}
       {active.length > 0 && (
         <div className="rounded-lg border border-line bg-white">
-          <button
+          {dismissed ? (
+            <button type="button" onClick={checkInAssistantSetup} className="px-3 py-2.5 text-[11px] font-bold text-navy hover:text-teal-700">Check in with Email Assistant setup</button>
+          ) : <><button
             type="button"
             onClick={() => { const next = !settingsOpen; setSettingsOpenPersisted(next); if (next) void loadSettings(); }}
             className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
@@ -708,10 +716,11 @@ export default function MailWorkspace() {
                   </div>
 
                   {settingsSaved && <p className="text-[10px] font-semibold text-teal-700">{settingsSaved}</p>}
+                  <button type="button" onClick={dismissAssistantSetup} className="text-[10px] font-semibold text-slate-500 underline">Dismiss setup until I check in again</button>
                 </div>
               )}
             </div>
-          )}
+          )}</>}
         </div>
       )}
 

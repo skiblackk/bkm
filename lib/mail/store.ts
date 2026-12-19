@@ -180,10 +180,14 @@ export async function listNeedsReply(input: { connectionId: string; limit?: numb
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   const { data, error } = await client
     .from('mail_triage')
-    .select('provider_message_id, priority, created_at')
+    .select('provider_message_id, priority, created_at, draft_id')
     .eq('connection_id', input.connectionId)
     .eq('needs_reply', true)
     .is('dismissed_at', null)
+    // Once a reply draft exists, keep this message out of the "Needs reply"
+    // queue. The draft remains in the mailbox Drafts folder for the person to
+    // review and send; the AI must not keep presenting the same work as pending.
+    .is('draft_id', null)
     .order('created_at', { ascending: false })
     .limit(limit);
   if (error) throw new Error(`Could not read the assistant's verdicts: ${error.message}`);
