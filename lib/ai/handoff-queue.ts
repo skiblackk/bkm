@@ -19,10 +19,10 @@ export async function enqueueWorkMailHandoff(input: HandoffPayload) {
 }
 
 export type HandoffDraftResult = { mailDraftId: string };
-export async function processNextWorkMailHandoff(process: (payload: HandoffPayload) => Promise<HandoffDraftResult>) {
+export async function processNextWorkMailHandoff(process: (payload: HandoffPayload) => Promise<HandoffDraftResult>, actorId?: string, handoffId?: string) {
   const admin = createSupabaseAdminClient();
   if (!admin) throw new Error('Work-to-Mail handoff queue is unavailable because Supabase is not configured.');
-  const { data, error } = await admin.rpc('bkm_claim_ai_handoff');
+  const { data, error } = await admin.rpc('bkm_claim_ai_handoff_for_actor', { p_actor_id: actorId ?? null, p_handoff_id: handoffId ?? null });
   if (error) throw new Error(`Could not claim a Mail Assistant handoff: ${error.message}`);
   const job = Array.isArray(data) ? data[0] : null;
   if (!job) return { processed: false as const };
