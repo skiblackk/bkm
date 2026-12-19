@@ -67,6 +67,13 @@ function isProposalOrQuotationDraft(question: string) {
     && /\b(proposal|quotation|quote|cost proposal)\b/i.test(question);
 }
 
+function namesAClient(question: string) {
+  const explicit = question.match(/\b(?:client|prospect|company|organisation|organization)\s+(?:named|called|is)\s+["“]?([A-Z][A-Za-z0-9&.,'’ -]{1,60})/);
+  if (explicit) return true;
+  const afterFor = question.match(/\bfor\s+(?!a\b|an\b|the\b|new\b|prospective\b|potential\b|unnamed\b)([A-Z][A-Za-z0-9&.,'’ -]{2,60})/);
+  return Boolean(afterFor);
+}
+
 const proposalQuotationInstructions = `
 
 CLIENT PROPOSAL AND QUOTATION DRAFTING — THIS IS A FULL DOCUMENT, NOT A CHAT SUMMARY
@@ -98,14 +105,14 @@ A quotation may be shorter, but must still contain an explicit itemised price ta
 ACCURACY AND PRESENTATION
 Use the user's assignment brief and permission-checked live BKM records. Use public search only to add sourced client context—not to invent the work BKM was asked to do. Never fabricate scope, prices, team members, deadlines, credentials, references, savings, legal outcomes, or promises. Keep helpful specifics even when exact commercial facts are missing; confine placeholders to the missing facts rather than replacing whole sections with placeholders. For missing inputs, use readable text such as “TO CONFIRM — proposed delivery period” (avoid bracket glyph placeholders). Use a formal, confident, Kenyan business tone. Return Markdown headings and paragraphs suitable for conversion to editable Word, with bullets for scoped activities and real Markdown tables for team/deliverables/pricing where useful. Do not claim the draft was saved, approved, issued, or sent.`;
 
-export async function askCeoCopilot(question: string, session: DemoSession, history: Array<{ role: 'user' | 'assistant'; content: string }> = [], attempt = 0): Promise<CopilotResult> {
+export async function askCeoCopilot(question: string, session: DemoSession, history: Array<{ role: 'user' | 'assistant'; content: string }> = [], attempt = 0, disableBrowserSearch = false): Promise<CopilotResult> {
   const draftingDocument = isProposalOrQuotationDraft(question);
   const context = await buildContext(session, draftingDocument);
   const provider = getAiProvider()!;
   const { baseUrl, apiKey } = provider;
   // Groq's GPT-OSS models are the supported route for browser_search. Do not
   // silently pretend a non-search model researched the client.
-  const browserSearchAvailable = draftingDocument && provider.provider === 'groq';
+  const browserSearchAvailable = draftingDocument && provider.provider === 'groq' && namesAClient(question) && !disableBrowserSearch;
   const model = browserSearchAvailable
     ? (['openai/gpt-oss-120b', 'openai/gpt-oss-20b'].includes(context.model) ? context.model : 'openai/gpt-oss-120b')
     : context.model;
@@ -115,7 +122,7 @@ export async function askCeoCopilot(question: string, session: DemoSession, hist
 
 ${proposalQuotationInstructions}
 
-The current request is a client document. The authorised operational records below are the only source for internal BKM facts. ${browserSearchAvailable ? 'Use the browser_search tool for public client/background research before drafting; cite the sources inline.' : 'Web search is not enabled for this provider. Do not claim that public research was performed; mark client facts that need verification.'} Deliver the complete document now, not a plan or a request for more information. Use “TO CONFIRM” only for truly missing inputs.`
+The current request is a client document. The authorised operational records below are the only source for internal BKM facts. ${browserSearchAvailable ? 'Use the browser_search tool for public client/background research before drafting; cite the sources inline.' : namesAClient(question) ? 'Web search is unavailable for this attempt. Do not claim public research was performed; mark client facts that need verification.' : 'No specific client identity was supplied. Do not claim public research was performed; mark client identity and facts that need verification.'} Deliver the complete document now, not a plan or a request for more information. Use “TO CONFIRM” only for truly missing inputs.`
     : `You are the BKM work assistant for ${session.name} (${session.role}) at BenKim Associates, an audit and advisory firm in Nairobi, Kenya. Today is ${context.today} in Africa/Nairobi. For operational answers, use company data retrieved through permission-checked tools and never invent facts. For document drafts, use client details supplied in the request and authorised live records; mark missing details for confirmation. Never invent people, dates, balances or actions. If a tool reports a permission denial, say the user lacks that permission rather than guessing. If a tool returned no data, say so plainly and name what is missing. Show the dates and figures you used so the answer is checkable. You may recommend actions but must never claim to have sent a message, posted a journal, approved a document or created a task unless the application reported that it happened. Return JSON only with a concise answer, 2-5 evidence items naming the records or calculations behind it, recommended actions, and any missing data.
 
 Write the answer field for a formatted panel that renders plain text, NOT markdown. Rules:
@@ -146,7 +153,16 @@ Write the answer field for a formatted panel that renders plain text, NOT markdo
     body: JSON.stringify(body),
     cache: 'no-store',
   });
-  if (!response.ok) { const detail = await response.text().catch(() => ''); throw new Error(`The live AI model (${model} via ${provider.provider}) returned HTTP ${response.status}. ${detail.slice(0, 200)}`); }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    // Groq may reject a required browser_search turn when its model chooses not
+    // to invoke the tool. Recover once without search, and explicitly tell the
+    // model not to claim research it did not perform.
+    if (browserSearchAvailable && response.status === 400 && /tool_use_failed|Tool choice is required/i.test(detail)) {
+      return askCeoCopilot(question, session, history, attempt, true);
+    }
+    throw new Error(`The live AI model (${model} via ${provider.provider}) returned HTTP ${response.status}. ${detail.slice(0, 200)}`);
+  }
   const payload = await response.json() as { choices?: Array<{ message?: { content?: string; citations?: Array<string | { url?: string; title?: string }>; executed_tools?: unknown[] } }> };
   const message = payload.choices?.[0]?.message;
   const raw = message?.content?.trim();
