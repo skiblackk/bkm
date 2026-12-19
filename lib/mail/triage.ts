@@ -265,6 +265,16 @@ export async function runTriageSweep(input: { now?: Date; connectionId?: string;
       // should run out on a newsletter rather than on the client email that
       // arrived at the same time.
       const ordered = [...(page.messages ?? [])].sort((a, b) => Number(a.isUnread === false) - Number(b.isUnread === false));
+      // A sent Work→Mail handoff can land in another mailbox owned by the same
+      // staff member. It is an outgoing proposal copy, not an inbound request;
+      // never notify or auto-draft a reply to our own generated attachment.
+      const { data: handoffRows } = await admin.from('ai_handoff_queue').select('payload')
+        .eq('actor_id', profileId).eq('status', 'completed').order('created_at', { ascending: false }).limit(500);
+      const handoffPairs = new Set((handoffRows ?? []).flatMap((row: { payload?: Record<string, unknown> | null }) => {
+        const payload = row.payload as { senderEmail?: string; recipient?: { email?: string } } | null;
+        const sender = payload?.senderEmail?.toLowerCase(); const recipient = payload?.recipient?.email?.toLowerCase();
+        return sender && recipient ? [`${sender}|${recipient}`] : [];
+      }));
 
       for (const message of ordered) {
         const providerMessageId = message.providerMessageId;
@@ -276,6 +286,20 @@ export async function runTriageSweep(input: { now?: Date; connectionId?: string;
           .eq('provider_message_id', providerMessageId)
           .maybeSingle();
         if (existing) continue;
+
+        const handoffPair = message.fromAddress && resolved.emailAddress
+          ? `${message.fromAddress.toLowerCase()}|${resolved.emailAddress.toLowerCase()}`
+          : '';
+        if (handoffPair && handoffPairs.has(handoffPair) && message.hasAttachments && message.toAddresses.some((address) => address.toLowerCase() === resolved.emailAddress.toLowerCase())) {
+          await admin.from('mail_triage').insert({
+            connection_id: connection.id, profile_id: profileId, provider_message_id: providerMessageId,
+            needs_reply: false, category: 'internal_work_handoff', priority: 'Low',
+            summary: 'Work Assistant document handoff sent by this staff member.',
+            reason: 'Matched the sender, recipient, and attached-document handoff record. No reply or notification is needed.',
+            model: 'handoff-provenance',
+          });
+          continue;
+        }
 
         // Exclude the employee's own address: a message "from" them is either
         // something they sent or a loop, and neither needs a reply from them.

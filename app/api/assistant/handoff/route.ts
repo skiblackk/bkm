@@ -8,6 +8,8 @@ import { createDraft, validAddress } from '@/lib/mail/gmail';
 import { makeProposalWord } from '@/lib/assistant-document-export';
 import { enqueueWorkMailHandoff, processNextWorkMailHandoff } from '@/lib/ai/handoff-queue';
 import { HandoffPayloadSchema } from '@/lib/ai/schemas';
+import { createSupabaseAdminClient } from '@/lib/supabase/admin';
+import { sendPushToProfile } from '@/lib/push';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -34,6 +36,7 @@ export async function POST(request: Request) {
     const connections = await listConnections(session.staffId);
     const own = connections.find((connection) => connection.profileId === session.staffId && connection.mailboxSlot === 'personal' && connection.status === 'connected');
     if (!own) return NextResponse.json({ error: 'Connect your personal Mail account before creating a Work handoff draft.' }, { status: 409 });
+    if ([own.emailAddress, session.email].some((address) => address?.toLowerCase() === recipientEmail.toLowerCase())) return NextResponse.json({ error: 'That recipient address is your own account. Choose the actual client recipient so the assistant does not create a self-addressed email.' }, { status: 400 });
     if (own.provider !== 'google') return NextResponse.json({ error: 'Work handoff drafts are not yet supported for this Mail provider.' }, { status: 501 });
     const documentId = randomUUID();
     const payload = HandoffPayloadSchema.parse({
@@ -45,6 +48,7 @@ export async function POST(request: Request) {
       documentBody,
       attachment: { name: `${title}.docx`, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', storageRef: documentId },
       initiatedBy: session.staffId,
+      senderEmail: own.emailAddress,
       instruction,
     });
     const queued = await enqueueWorkMailHandoff(payload);
@@ -70,7 +74,23 @@ export async function POST(request: Request) {
       });
       return { mailDraftId: draft.draftId };
     }, session.staffId, queued.handoffId);
-    if (result.processed && result.status === 'completed') return NextResponse.json({ handoffId: queued.handoffId, mailDraftId: result.mailDraftId, status: 'draft_created', sent: false, message: `Mail draft created for ${recipientName}. It is unsent and ready for your review in Mail Drafts.` });
+    if (result.processed && result.status === 'completed') {
+      const admin = createSupabaseAdminClient();
+      if (admin) {
+        await admin.from('notifications').insert({
+          recipient_id: session.staffId,
+          category: 'mail_draft_ready',
+          priority: 'normal',
+          title: `Work document draft ready — ${recipientName}`.slice(0, 160),
+          body: `${documentType || 'Work document'} “${title}” was added as an unsent Mail draft with its document attached. Review it before sending.`,
+          link_path: '/mail',
+          related_type: 'mail',
+          dedupe_key: `work-mail-handoff-${queued.handoffId}`,
+        }).then(({ error }) => { if (error) console.error('Could not notify staff about Work-to-Mail draft:', error.message); });
+      }
+      await sendPushToProfile(session.staffId, { title: 'Work document draft ready', body: `An unsent Mail draft for ${recipientName} is ready for your review.`, linkPath: '/mail', tag: `work-mail-handoff-${queued.handoffId}`, category: 'mail_draft_ready' }).catch(() => undefined);
+      return NextResponse.json({ handoffId: queued.handoffId, mailDraftId: result.mailDraftId, status: 'draft_created', sent: false, message: `Mail draft created for ${recipientName}. It is unsent and ready for your review in Mail Drafts.` });
+    }
     if (result.processed && result.status === 'retrying') return NextResponse.json({ handoffId: queued.handoffId, status: 'pending', sent: false, message: 'The handoff is queued for retry. No email was sent.' }, { status: 202 });
     return NextResponse.json({ handoffId: queued.handoffId, status: 'pending', sent: false, message: 'The handoff is queued. No email was sent.' }, { status: 202 });
   } catch (error) {

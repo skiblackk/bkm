@@ -80,6 +80,7 @@ export const HandoffPayloadSchema = z.object({
   documentBody: z.string().min(1).max(200_000),
   attachment: z.object({ name: z.string(), mimeType: z.string(), storageRef: z.string().optional() }).optional(),
   initiatedBy: z.string().min(1),
+  senderEmail: z.string().email().optional(),
   instruction: z.string().max(2000).default(''),
 });
 export type HandoffPayload = z.infer<typeof HandoffPayloadSchema>;
