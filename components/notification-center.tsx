@@ -79,7 +79,7 @@ export default function NotificationCenter() {
         {unreadCount > 0 && <span className="absolute -right-1 -top-1 flex min-h-4 min-w-4 items-center justify-center rounded-full bg-gold px-1 text-[9px] font-bold text-navy">{unreadCount > 99 ? '99+' : unreadCount}</span>}
       </button>
       {open && (
-        <div className="absolute right-0 top-11 z-50 w-[min(400px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-line bg-white shadow-deep">
+        <div className="fixed right-2 top-[calc(4rem+env(safe-area-inset-top))] z-50 flex max-h-[calc(100dvh-5rem-env(safe-area-inset-top))] w-[min(400px,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-line bg-white shadow-deep md:absolute md:right-0 md:top-11 md:max-h-[min(560px,calc(100dvh-6rem))] md:w-[min(400px,calc(100vw-2rem))]">
           <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3">
             <div>
               <div className="text-sm font-semibold text-navy">Notifications</div>
@@ -112,7 +112,7 @@ export default function NotificationCenter() {
             </div>
           </div>
 
-          <div className="max-h-[420px] overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto md:max-h-[420px] md:flex-none">
             {busy && <div className="flex items-center gap-2 px-4 py-3 text-[11px] text-slate-400"><Loader2 size={13} className="animate-spin" />Updating…</div>}
             {!items.length && !busy && (
               <div className="px-4 py-10 text-center">
