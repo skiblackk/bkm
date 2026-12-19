@@ -194,6 +194,9 @@ export async function runTriageSweep(input: { now?: Date; connectionId?: string;
       const settings = await settingsFor(profileId);
       const resolved = await getConnection(profileId, connection.id);
       if (!resolved) continue;
+      const { data: ownedMailboxes } = await admin.from('mail_connections').select('email_address')
+        .eq('profile_id', profileId).eq('status', 'connected');
+      const ownedAddresses = new Set((ownedMailboxes ?? []).map((row: { email_address: string }) => row.email_address.trim().toLowerCase()).filter(Boolean));
 
       const token = await getAccessToken(profileId, connection.id, { request: new Request('https://internal/triage') });
       if (!token.ok) continue;
@@ -301,9 +304,11 @@ export async function runTriageSweep(input: { now?: Date; connectionId?: string;
           continue;
         }
 
-        // Exclude the employee's own address: a message "from" them is either
-        // something they sent or a loop, and neither needs a reply from them.
-        if (message.fromAddress && message.fromAddress.toLowerCase() === resolved.emailAddress.toLowerCase()) continue;
+        // Mailbox identity is the whole set of accounts attached to this staff
+        // profile, not just the mailbox currently being scanned. A message from
+        // another one of their own accounts is still self-mail; classifying it as
+        // a client query leads to an embarrassing reply-to-yourself draft.
+        if (message.fromAddress && ownedAddresses.has(message.fromAddress.trim().toLowerCase())) continue;
 
         const inTrash = (message.labels ?? []).includes('TRASH');
         const inSpam = (message.labels ?? []).includes('SPAM');
