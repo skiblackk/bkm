@@ -89,7 +89,7 @@ export async function POST(request: Request) {
     const result = await askCeoCopilot(question, session, contextMemory);
     const documentProfile = getWorkDocumentProfile(question);
     const tool = documentProfile ? 'work_document_draft' : 'live_grounded_copilot';
-    await remember(result.answer, { tool, evidence: result.evidence, actions: result.actions, needsData: result.needsData, model: result.model });
+    await remember(result.answer, { tool, evidence: result.evidence, actions: result.actions, needsData: result.needsData, model: result.model, documentDraft: result.documentDraft ?? null });
     return NextResponse.json({ conversationId, ...result, tool, recordCount: result.evidence.length, source: `live model ${result.model}` });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Assistant could not complete the request.';

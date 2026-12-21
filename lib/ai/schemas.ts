@@ -35,7 +35,7 @@ export const DocumentDraftSchema = z.object({
   bodySections: z.array(z.object({ heading: z.string(), body: z.string() })),
   attachmentsMentioned: z.array(z.string()).default([]),
   emailContent: z.object({ subject: z.string().default(''), keyPoints: z.array(z.string()).default([]), requestedActions: z.array(z.string()).default([]) }).optional(),
-  placeholders: z.array(z.object({ label: z.string(), resolved: z.boolean().default(false), value: z.string().optional() })).default([]),
+  placeholders: z.array(z.object({ label: z.string(), resolved: z.boolean().default(false), value: z.string().optional(), waived: z.boolean().default(false) })).default([]),
   sources: z.array(SourceSchema).default([]),
   preparedAt: z.string().optional(),
 });
