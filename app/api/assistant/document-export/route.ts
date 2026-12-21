@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requirePermission } from '@/lib/auth';
 import { makeApprovedPdf, makeProposalWord } from '@/lib/assistant-document-export';
+import { recordAiActivity } from '@/lib/ai/activity';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -47,11 +48,30 @@ export async function POST(request: Request) {
     }
 
     // Final PDF creation is a deliberate approval action and limited to staff
-    // who may issue quotations. The uploaded edited file, not the chat draft,
-    // is the source of the approved PDF.
-    await requirePermission('issue_quotations');
+    // who may issue client documents. The uploaded edited file, not the chat
+    // draft, is the source of the approved PDF.
+    const approver = await requirePermission('issue_quotations');
     const buffer = Buffer.from(await file.arrayBuffer());
+    const mammoth = await import('mammoth');
+    const extracted = await mammoth.extractRawText({ buffer });
+    const unresolvedMarkers = extracted.value.match(/\\bTO\\s+CONFIRM\\b/gi) ?? [];
+    const waiverAuthorized = form.get('waiveUnresolved') === 'true';
+    if (unresolvedMarkers.length && !waiverAuthorized) {
+      return NextResponse.json({ error: `The uploaded document still contains ${unresolvedMarkers.length} TO CONFIRM placeholder(s). Resolve them or explicitly authorize a waiver before final PDF export.`, unresolvedPlaceholders: unresolvedMarkers.length }, { status: 409 });
+    }
     const pdf = await makeApprovedPdf(buffer);
+    const auditId = await recordAiActivity({
+      assistant: 'work',
+      action: unresolvedMarkers.length ? 'document_placeholder_waived_and_approved' : 'document_pdf_approved',
+      actorId: approver.staffId ?? approver.account,
+      inputRef: { filename: file.name },
+      output: { unresolvedMarkers: unresolvedMarkers.length, waived: unresolvedMarkers.length > 0 && waiverAuthorized },
+      finalOutput: { issuedPdf: true, filename: file.name, byteLength: pdf.length },
+      approvedBy: approver.staffId ?? approver.account,
+      approvedAt: new Date().toISOString(),
+      edited: true,
+    });
+    if (!auditId) return NextResponse.json({ error: 'The approval could not be recorded in the audit log, so the final PDF was not released.' }, { status: 503 });
     const filename = downloadName(file.name) + '-APPROVED.pdf';
     return new NextResponse(new Uint8Array(pdf), {
       headers: {

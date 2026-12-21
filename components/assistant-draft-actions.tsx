@@ -19,11 +19,12 @@ function saveBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export default function AssistantDraftActions({ content }: { content: string }) {
+export default function AssistantDraftActions({ content, unresolvedPlaceholderCount = (content.match(/TO CONFIRM/gi) ?? []).length }: { content: string; unresolvedPlaceholderCount?: number }) {
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState<'word' | 'pdf' | null>(null);
   const [notice, setNotice] = useState('');
+  const [waiveUnresolved, setWaiveUnresolved] = useState(false);
 
   const downloadWord = async () => {
     setBusy('word'); setNotice('');
@@ -52,12 +53,14 @@ export default function AssistantDraftActions({ content }: { content: string }) 
 
   const approveAndCreatePdf = async () => {
     if (!file || busy) return;
+    if (unresolvedPlaceholderCount > 0 && !waiveUnresolved) { setNotice('Resolve every TO CONFIRM item in the edited file, or explicitly authorize a waiver before final PDF export.'); return; }
     if (!window.confirm('Approve this edited Word file and create its PDF? This action is for issuing the client document.')) return;
     setBusy('pdf'); setNotice('');
     try {
       const form = new FormData();
       form.set('file', file);
       form.set('approved', 'true');
+      form.set('waiveUnresolved', waiveUnresolved ? 'true' : 'false');
       const response = await fetch('/api/assistant/document-export', { method: 'POST', body: form });
       if (!response.ok) {
         const error = await response.json().catch(() => ({}));
@@ -82,7 +85,8 @@ export default function AssistantDraftActions({ content }: { content: string }) 
           <Upload size={13} /> Choose edited Word file
         </button>
         {file && <span className="flex max-w-full items-center gap-1 text-[11px] text-slate-600"><FileText size={12} className="shrink-0" /><span className="truncate">{file.name}</span></span>}
-        <button type="button" onClick={() => void approveAndCreatePdf()} disabled={!file || Boolean(busy)} className="flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 disabled:opacity-50">
+        {file && unresolvedPlaceholderCount > 0 && <label className="flex w-full items-start gap-2 rounded border border-amber-200 bg-amber-50 p-2 text-[10px] leading-4 text-amber-900"><input type="checkbox" checked={waiveUnresolved} onChange={(e)=>setWaiveUnresolved(e.target.checked)} className="mt-0.5"/><span>I have reviewed the uploaded file and am authorized to waive its remaining {unresolvedPlaceholderCount} unresolved item{unresolvedPlaceholderCount===1?'':'s'}.</span></label>}
+        <button type="button" onClick={() => void approveAndCreatePdf()} disabled={!file || Boolean(busy) || (unresolvedPlaceholderCount>0&&!waiveUnresolved)} className="flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 disabled:opacity-50">
           {busy === 'pdf' ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
           Approve edited file & create PDF
         </button>
