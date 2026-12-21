@@ -6,6 +6,7 @@ import { getConnection, recordMailActivity } from '@/lib/mail/connections';
 import { getAccessToken } from '@/lib/mail/tokens';
 import { getMessageBody, sendMessage, validAddress, MailProviderError } from '@/lib/mail/gmail';
 import { sendPushToProfile } from '@/lib/push';
+import { countMailWords } from '@/lib/mail/style-learning';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -112,13 +113,12 @@ export async function POST(request: Request) {
       ? body.assistantDraftOriginal.trim()
       : '';
     if (originalDraft && originalDraft !== text) {
-      const wordCount = (value: string) => value.split(/\s+/).filter(Boolean).length;
       const admin = createSupabaseAdminClient();
       if (admin) {
         const { error } = await admin.rpc('record_mail_style_feedback', {
           p_profile_id: session.staffId,
-          p_original_words: wordCount(originalDraft),
-          p_final_words: wordCount(text),
+          p_original_words: countMailWords(originalDraft),
+          p_final_words: countMailWords(text),
         });
         if (error) console.error('Approved mail style signal could not be recorded:', error.message);
       }

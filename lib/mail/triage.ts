@@ -6,6 +6,7 @@ import { getMessageBody, listMessages, sendMessage, validAddress, inboxVersion, 
 import { saveMessages } from '@/lib/mail/store';
 import { readMessage, writeDraft, looksLikeBulk, triageMessage, type TriageVerdict } from '@/lib/mail/assistant';
 import { sendPushToProfile } from '@/lib/push';
+import { isOwnedMailboxAddress, isRecordedHandoffEcho, normalizeMailAddress } from '@/lib/mail/triage-guards';
 
 /**
  * The triage sweep.
@@ -196,7 +197,7 @@ export async function runTriageSweep(input: { now?: Date; connectionId?: string;
       if (!resolved) continue;
       const { data: ownedMailboxes } = await admin.from('mail_connections').select('email_address')
         .eq('profile_id', profileId).eq('status', 'connected');
-      const ownedAddresses = new Set((ownedMailboxes ?? []).map((row: { email_address: string }) => row.email_address.trim().toLowerCase()).filter(Boolean));
+      const ownedAddresses = new Set((ownedMailboxes ?? []).map((row: { email_address: string }) => normalizeMailAddress(row.email_address)).filter(Boolean));
 
       const token = await getAccessToken(profileId, connection.id, { request: new Request('https://internal/triage') });
       if (!token.ok) continue;
@@ -290,10 +291,7 @@ export async function runTriageSweep(input: { now?: Date; connectionId?: string;
           .maybeSingle();
         if (existing) continue;
 
-        const handoffPair = message.fromAddress && resolved.emailAddress
-          ? `${message.fromAddress.toLowerCase()}|${resolved.emailAddress.toLowerCase()}`
-          : '';
-        if (handoffPair && handoffPairs.has(handoffPair) && message.hasAttachments && message.toAddresses.some((address) => address.toLowerCase() === resolved.emailAddress.toLowerCase())) {
+        if (isRecordedHandoffEcho(message, resolved.emailAddress, handoffPairs)) {
           await admin.from('mail_triage').insert({
             connection_id: connection.id, profile_id: profileId, provider_message_id: providerMessageId,
             needs_reply: false, category: 'internal_work_handoff', priority: 'Low',
@@ -308,7 +306,7 @@ export async function runTriageSweep(input: { now?: Date; connectionId?: string;
         // profile, not just the mailbox currently being scanned. A message from
         // another one of their own accounts is still self-mail; classifying it as
         // a client query leads to an embarrassing reply-to-yourself draft.
-        if (message.fromAddress && ownedAddresses.has(message.fromAddress.trim().toLowerCase())) continue;
+        if (isOwnedMailboxAddress(message.fromAddress, ownedAddresses)) continue;
 
         const inTrash = (message.labels ?? []).includes('TRASH');
         const inSpam = (message.labels ?? []).includes('SPAM');
