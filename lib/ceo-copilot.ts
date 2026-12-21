@@ -2,10 +2,11 @@ import { executeTool } from './copilot-tools';
 import { businessDate } from './business-clock';
 import { getAiProvider, resolveModel, chatCompletionsUrl } from './ai-provider';
 import type { DemoSession } from './auth';
-import type { WorkDocumentProfile } from '@/lib/ai/schemas';
 import { workDocumentInstructions } from '@/lib/ai/prompts/work-documents';
 import { DocumentDraftSchema, type DocumentDraft } from '@/lib/ai/schemas';
 import { generateValidatedJson } from '@/lib/ai/groq-json';
+import { getWorkDocumentProfile, namesAClient } from '@/lib/ai/work-profile';
+export { getWorkDocumentProfile } from '@/lib/ai/work-profile';
 
 export type CopilotResult = { answer: string; evidence: string[]; actions: string[]; needsData: string[]; model: string; live: true; documentDraft?: DocumentDraft };
 
@@ -66,21 +67,6 @@ async function buildContext(session: DemoSession, documentDraft = false) {
   };
 }
 
-export function getWorkDocumentProfile(question: string): WorkDocumentProfile | null {
-  if (!/\b(draft|write|prepare|create|build|generate|compose)\b/i.test(question)) return null;
-  if (/\b(engagement letter|letter of engagement|engagement terms)\b/i.test(question)) return 'engagement_letter';
-  if (/\b(request for information|\bRFI\b|information request)\b/i.test(question)) return 'rfi';
-  if (/\b(quotation|quote|cost proposal)\b/i.test(question)) return 'quotation';
-  if (/\bproposal\b/i.test(question)) return 'proposal';
-  return null;
-}
-
-function namesAClient(question: string) {
-  const explicit = question.match(/\b(?:client|prospect|company|organisation|organization)\s+(?:named|called|is)\s+["“]?([A-Z][A-Za-z0-9&.,'’ -]{1,60})/);
-  if (explicit) return true;
-  const afterFor = question.match(/\bfor\s+(?!a\b|an\b|the\b|new\b|prospective\b|potential\b|unnamed\b)([A-Z][A-Za-z0-9&.,'’ -]{2,60})/);
-  return Boolean(afterFor);
-}
 
 const proposalQuotationInstructions = `
 
