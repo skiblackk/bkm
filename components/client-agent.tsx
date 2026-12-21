@@ -282,7 +282,7 @@ export default function ClientAgent({ onChanged }: { onChanged: () => void }) {
             {message.role === 'user'
               ? <div className="whitespace-pre-line rounded-2xl rounded-br-sm bg-teal-700 px-4 py-3 text-sm leading-6 text-white">{message.content}</div>
               : <div className="whitespace-pre-line rounded-2xl rounded-bl-sm border border-line bg-white px-4 py-3.5 text-sm leading-6 text-slate-700 shadow-sm">{message.content}</div>}
-            {message.registerReview && <div className="mt-3"><div className="flex flex-wrap items-center justify-between gap-2"><div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">AI-prepared, pending staff review</div><div className="text-[10px] text-slate-400">{message.preparedAt ? new Date(message.preparedAt).toLocaleString() : ''}{message.activityId ? ` · Activity ${message.activityId.slice(0, 8)}` : ''}</div></div><RegisterFindingsTable records={message.registerRecords ?? []} summary={message.registerSummary} /></div>}
+            {message.registerReview && <div className="mt-3"><div className="flex flex-wrap items-center justify-between gap-2"><div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">AI-prepared, pending staff review</div><div className="text-[10px] text-slate-400">{message.preparedAt ? new Date(message.preparedAt).toLocaleString() : ''}{message.activityId ? ` · Activity ${message.activityId.slice(0, 8)}` : ''}</div></div><RegisterFindingsTable records={message.registerRecords ?? []} summary={message.registerSummary} preparedAt={message.preparedAt} /></div>}
           </div>
         </div>
       ))}

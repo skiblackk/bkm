@@ -674,10 +674,12 @@ export default function MailWorkspace() {
                       className="mt-0.5 h-3.5 w-3.5 accent-navy"
                     />
                     <span>
-                      <span className="block text-[11px] font-semibold text-navy">Write a draft before I get to it</span>
+                      <span className="block text-[11px] font-semibold text-navy">Automatically prepare drafts</span>
                       <span className="block text-[10px] leading-4 text-slate-500">
-                        A reply is written into your Drafts for mail that needs one. Nothing is sent — you read it,
-                        change it if you want, and send it yourself.
+                        Off by default: you are notified first and choose whether to draft a reply. If enabled, a reply is
+                        placed in Drafts for mail that needs one. Nothing is sent — you read it, change it if you want,
+                        and send it yourself. Separately, edits in drafts you approve for sending can inform a tentative
+                        writing-length preference; only aggregate word counts are kept, never message text or client facts.
                       </span>
                     </span>
                   </label>

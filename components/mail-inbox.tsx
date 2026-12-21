@@ -181,6 +181,7 @@ export default function MailInbox({
   const [sendTo, setSendTo] = useState('');
   const [sendSubject, setSendSubject] = useState('');
   const [sendText, setSendText] = useState('');
+  const [sendOriginalDraft, setSendOriginalDraft] = useState<string | null>(null);
   const [sendBusy, setSendBusy] = useState(false);
   const [sendError, setSendError] = useState('');
   const [sentOk, setSentOk] = useState('');
@@ -1162,6 +1163,7 @@ export default function MailInbox({
                                   setSendTo(drafted.recipient);
                                   setSendSubject(drafted.subject);
                                   setSendText(drafted.text);
+                                  setSendOriginalDraft(drafted.text);
                                   setSendError('');
                                   setSentOk('');
                                   setSendOpen(true);
@@ -1262,6 +1264,7 @@ export default function MailInbox({
                         body: JSON.stringify({
                           connectionId, to: sendTo.trim(), subject: sendSubject, text: sendText,
                           sourceMessageId: selectedId,
+                          ...(sendOriginalDraft ? { assistantDraftOriginal: sendOriginalDraft } : {}),
                         }),
                       });
                       const payload = await response.json().catch(() => ({}));
@@ -1273,6 +1276,7 @@ export default function MailInbox({
                        * the recipient and the audit trail is. */
                       setSentOk(`Sent to ${sendTo.trim()}. It is in your Gmail Sent folder and recorded in the audit trail against your name.`);
                       setDrafted(null);
+                      setSendOriginalDraft(null);
                       setDraftGoal('');
                       setSendText('');
                       setSendBusy(false);
