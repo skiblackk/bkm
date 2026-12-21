@@ -60,6 +60,7 @@ export const MailAssistantSchema = z.object({
 export type MailAssistantOutput = z.infer<typeof MailAssistantSchema>;
 
 export const RegisterRecordSchema = z.object({
+  sourceId: z.string().optional(),
   client: z.string(),
   documentType: z.string(),
   classification: z.string(),
