@@ -222,7 +222,27 @@ export async function parseSpreadsheet(bytes: Buffer): Promise<ParseResult> {
   return { grid, text: chunks.join('\n'), sheets, rowCount, warnings: [] };
 }
 
+function ensurePdfIteratorCompatibility() {
+  // PDF.js 5 (used by unpdf) expects the ES2025 Iterator global and its shared
+  // prototype. Older Node 20 runtimes lack it; attach the minimal join helper
+  // to the shared iterator prototype before importing PDF.js.
+  const runtime = globalThis as unknown as { Iterator?: { prototype: { join?: (this: Iterable<unknown>, separator?: string) => string } } };
+  if (!runtime.Iterator) {
+    const sharedIteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+    const IteratorConstructor = function Iterator() {} as unknown as { prototype: { join?: (this: Iterable<unknown>, separator?: string) => string } };
+    IteratorConstructor.prototype = sharedIteratorPrototype;
+    runtime.Iterator = IteratorConstructor;
+  }
+  if (typeof runtime.Iterator.prototype.join !== 'function') {
+    Object.defineProperty(runtime.Iterator.prototype, 'join', {
+      configurable: true,
+      value(this: Iterable<unknown>, separator?: string) { return Array.from(this).join(separator); },
+    });
+  }
+}
+
 export async function parsePdf(bytes: Buffer): Promise<ParseResult> {
+  ensurePdfIteratorCompatibility();
   const { extractText, getDocumentProxy } = await import('unpdf');
   const pdf = await getDocumentProxy(new Uint8Array(bytes));
   const { text, totalPages } = await extractText(pdf, { mergePages: true });
