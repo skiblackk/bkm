@@ -1,0 +1,13 @@
+import type { WorkDocumentProfile } from '@/lib/ai/schemas';
+
+export function workDocumentInstructions(profile: WorkDocumentProfile | null): string {
+  if (profile === 'engagement_letter') return `ENGAGEMENT LETTER — PREPARE AN EDITABLE CLIENT-READY DRAFT
+Prepare a complete formal engagement letter for the services requested. Include: date and addressee; subject and purpose; background/understanding; precise scope and deliverables; out-of-scope items; BKM and client responsibilities; timetable and dependencies; fees, VAT, expenses and payment terms as TO CONFIRM unless supplied; applicable professional standards and any necessary independence/conflict checks as TO CONFIRM; confidentiality and data handling; limitations and reliance; variation/termination; acceptance/signature blocks for both parties. Use clear numbered clauses and a professional Kenyan business tone. Do not invent legal terms, fee amounts, standards, client facts, or promises. Mark every unresolved commercial/legal input TO CONFIRM and flag that authorised review is required before issue. This is a draft, not an executed engagement.
+
+Use only the request and permission-checked BKM records for internal facts. Public client research is relevant only if the user named an organisation and the browser_search tool is available; cite sources and separate verified facts from assumptions. Otherwise state client details need confirmation. Return the complete letter now in Markdown with a clear DRAFT label.`;
+  if (profile === 'rfi') return `REQUEST FOR INFORMATION (RFI) — PREPARE A CLEAR CLIENT EVIDENCE REQUEST
+Create a complete, courteous RFI tailored to the assignment. Include: subject/reference; client addressee; purpose and period under review; concise instructions for secure submission; a numbered table with each information/evidence request, relevant period, preferred format, responsible client contact and due date (unknown values marked TO CONFIRM); definitions or examples where helpful; how to raise questions; confidentiality/data-handling reminder; and a BKM contact/sign-off placeholder. Avoid asking for sensitive credentials or unnecessary personal data. Never invent engagement facts, deadlines, names, upload links, or document requests not justified by the stated work. Include a short section of missing inputs and mark the whole document DRAFT — staff review required.
+
+Use only the request and permission-checked BKM records. Research is not needed to invent the client's obligations; if a client is named and public context is searched, cite it and keep it separate from evidence requests. Return the complete RFI in Markdown now.`;
+  return '';
+}

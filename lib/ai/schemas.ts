@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export type WorkDocumentProfile = 'proposal' | 'quotation' | 'engagement_letter' | 'rfi';
+
 export const SourceSchema = z.object({
   title: z.string().default('Source'),
   url: z.string().url(),

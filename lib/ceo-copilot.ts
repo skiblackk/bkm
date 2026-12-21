@@ -2,6 +2,8 @@ import { executeTool } from './copilot-tools';
 import { businessDate } from './business-clock';
 import { getAiProvider, resolveModel, chatCompletionsUrl } from './ai-provider';
 import type { DemoSession } from './auth';
+import type { WorkDocumentProfile } from '@/lib/ai/schemas';
+import { workDocumentInstructions } from '@/lib/ai/prompts/work-documents';
 
 export type CopilotResult = { answer: string; evidence: string[]; actions: string[]; needsData: string[]; model: string; live: true };
 
@@ -62,9 +64,13 @@ async function buildContext(session: DemoSession, documentDraft = false) {
   };
 }
 
-function isProposalOrQuotationDraft(question: string) {
-  return /\b(draft|write|prepare|create|build|generate|compose)\b/i.test(question)
-    && /\b(proposal|quotation|quote|cost proposal)\b/i.test(question);
+export function getWorkDocumentProfile(question: string): WorkDocumentProfile | null {
+  if (!/\b(draft|write|prepare|create|build|generate|compose)\b/i.test(question)) return null;
+  if (/\b(engagement letter|letter of engagement|engagement terms)\b/i.test(question)) return 'engagement_letter';
+  if (/\b(request for information|\bRFI\b|information request)\b/i.test(question)) return 'rfi';
+  if (/\b(quotation|quote|cost proposal)\b/i.test(question)) return 'quotation';
+  if (/\bproposal\b/i.test(question)) return 'proposal';
+  return null;
 }
 
 function namesAClient(question: string) {
@@ -106,7 +112,8 @@ ACCURACY AND PRESENTATION
 Use the user's assignment brief and permission-checked live BKM records. Use public search only to add sourced client context—not to invent the work BKM was asked to do. Never fabricate scope, prices, team members, deadlines, credentials, references, savings, legal outcomes, or promises. Keep helpful specifics even when exact commercial facts are missing; confine placeholders to the missing facts rather than replacing whole sections with placeholders. For missing inputs, use readable text such as “TO CONFIRM — proposed delivery period” (avoid bracket glyph placeholders). Use a formal, confident, Kenyan business tone. Return Markdown headings and paragraphs suitable for conversion to editable Word, with bullets for scoped activities and real Markdown tables for team/deliverables/pricing where useful. Do not claim the draft was saved, approved, issued, or sent.`;
 
 export async function askCeoCopilot(question: string, session: DemoSession, history: Array<{ role: 'user' | 'assistant'; content: string }> = [], attempt = 0, disableBrowserSearch = false): Promise<CopilotResult> {
-  const draftingDocument = isProposalOrQuotationDraft(question);
+  const documentProfile = getWorkDocumentProfile(question);
+  const draftingDocument = documentProfile !== null;
   const context = await buildContext(session, draftingDocument);
   const provider = getAiProvider()!;
   const { baseUrl, apiKey } = provider;
@@ -120,7 +127,7 @@ export async function askCeoCopilot(question: string, session: DemoSession, hist
   const systemText = documentMode
     ? `You are BKM's professional proposal and quotation writer for ${session.name} (${session.role}) at Benkim Associates, an accounting, audit and advisory firm in Kenya. Today is ${context.today} in Africa/Nairobi.
 
-${proposalQuotationInstructions}
+${documentProfile === 'proposal' || documentProfile === 'quotation' ? proposalQuotationInstructions : workDocumentInstructions(documentProfile)}
 
 The current request is a client document. The authorised operational records below are the only source for internal BKM facts. ${browserSearchAvailable ? 'Use the browser_search tool for public client/background research before drafting; cite the sources inline.' : namesAClient(question) ? 'Web search is unavailable for this attempt. Do not claim public research was performed; mark client facts that need verification.' : 'No specific client identity was supplied. Do not claim public research was performed; mark client identity and facts that need verification.'} Deliver the complete document now, not a plan or a request for more information. Use “TO CONFIRM” only for truly missing inputs.`
     : `You are the BKM work assistant for ${session.name} (${session.role}) at BenKim Associates, an audit and advisory firm in Nairobi, Kenya. Today is ${context.today} in Africa/Nairobi. For operational answers, use company data retrieved through permission-checked tools and never invent facts. For document drafts, use client details supplied in the request and authorised live records; mark missing details for confirmation. Never invent people, dates, balances or actions. If a tool reports a permission denial, say the user lacks that permission rather than guessing. If a tool returned no data, say so plainly and name what is missing. Show the dates and figures you used so the answer is checkable. You may recommend actions but must never claim to have sent a message, posted a journal, approved a document or created a task unless the application reported that it happened. Return JSON only with a concise answer, 2-5 evidence items naming the records or calculations behind it, recommended actions, and any missing data.
@@ -132,7 +139,7 @@ Write the answer field for a formatted panel that renders plain text, NOT markdo
 - Keep every line under about 90 characters. Do not repeat the same number twice.`;
   const body: Record<string, unknown> = {
     model,
-    max_completion_tokens: draftingDocument ? 8000 : 1800,
+    max_completion_tokens: documentProfile === 'proposal' || documentProfile === 'quotation' ? 8000 : documentProfile ? 5000 : 1800,
     messages: [
       { role: 'system', content: systemText },
       { role: 'user', content: `Permission-checked live BKM records:\n${JSON.stringify(context.tools)}\n\nConversation context:\n${history.slice(-8).map((item) => `${item.role}: ${item.content}`).join('\n')}\n\nUser's assignment/request:\n${question}` },
