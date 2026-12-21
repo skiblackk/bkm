@@ -2,15 +2,13 @@ import { NextResponse } from 'next/server';
 import { requirePermission } from '@/lib/auth';
 import { makeApprovedPdf, makeProposalWord } from '@/lib/assistant-document-export';
 import { recordAiActivity } from '@/lib/ai/activity';
+import { countUnresolvedMarkers, decidePdfRelease, sanitizeDownloadName } from '@/lib/ai/document-export-guards';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-function downloadName(value: string) {
-  const clean = value.replace(/\.[^.]+$/, '').normalize('NFKD').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 70);
-  return clean || 'BKM-client-document';
-}
+const downloadName = sanitizeDownloadName;
 
 export async function POST(request: Request) {
   try {
@@ -54,18 +52,19 @@ export async function POST(request: Request) {
     const buffer = Buffer.from(await file.arrayBuffer());
     const mammoth = await import('mammoth');
     const extracted = await mammoth.extractRawText({ buffer });
-    const unresolvedMarkers = extracted.value.match(/\\bTO\\s+CONFIRM\\b/gi) ?? [];
+    const unresolvedMarkers = countUnresolvedMarkers(extracted.value);
     const waiverAuthorized = form.get('waiveUnresolved') === 'true';
-    if (unresolvedMarkers.length && !waiverAuthorized) {
-      return NextResponse.json({ error: `The uploaded document still contains ${unresolvedMarkers.length} TO CONFIRM placeholder(s). Resolve them or explicitly authorize a waiver before final PDF export.`, unresolvedPlaceholders: unresolvedMarkers.length }, { status: 409 });
+    const release = decidePdfRelease({ unresolvedMarkers, waiverAuthorized });
+    if (!release.allowed) {
+      return NextResponse.json({ error: release.error, unresolvedPlaceholders: release.unresolvedPlaceholders }, { status: release.status });
     }
     const pdf = await makeApprovedPdf(buffer);
     const auditId = await recordAiActivity({
       assistant: 'work',
-      action: unresolvedMarkers.length ? 'document_placeholder_waived_and_approved' : 'document_pdf_approved',
+      action: unresolvedMarkers > 0 ? 'document_placeholder_waived_and_approved' : 'document_pdf_approved',
       actorId: approver.staffId ?? approver.account,
       inputRef: { filename: file.name },
-      output: { unresolvedMarkers: unresolvedMarkers.length, waived: unresolvedMarkers.length > 0 && waiverAuthorized },
+      output: { unresolvedMarkers, waived: unresolvedMarkers > 0 && waiverAuthorized },
       finalOutput: { issuedPdf: true, filename: file.name, byteLength: pdf.length },
       approvedBy: approver.staffId ?? approver.account,
       approvedAt: new Date().toISOString(),
