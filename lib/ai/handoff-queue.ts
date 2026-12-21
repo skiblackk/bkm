@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { HandoffPayloadSchema, type HandoffPayload } from './schemas';
 import { recordAiActivity } from './activity';
+import { handoffRetryPolicy } from './handoff-retry';
 
 export async function enqueueWorkMailHandoff(input: HandoffPayload) {
   const payload = HandoffPayloadSchema.parse(input);
@@ -38,9 +39,7 @@ export async function processNextWorkMailHandoff(process: (payload: HandoffPaylo
     await recordAiActivity({ assistant: 'mail', action: 'handoff_draft_created', actorId: parsed.data.initiatedBy, inputRef: { handoffId: id, documentId: parsed.data.documentId }, output: { mailDraftId: result.mailDraftId } });
     return { processed: true as const, id, status: 'completed' as const, mailDraftId: result.mailDraftId };
   } catch (error) {
-    const attempts = Number(job.attempts ?? 1);
-    const exhausted = attempts >= 5;
-    const delaySeconds = Math.min(30 * 60, 30 * 2 ** Math.max(0, attempts - 1));
+    const { exhausted, delaySeconds } = handoffRetryPolicy(Number(job.attempts ?? 1));
     await admin.from('ai_handoff_queue').update({
       status: exhausted ? 'failed' : 'pending',
       next_attempt_at: new Date(Date.now() + delaySeconds * 1000).toISOString(),
