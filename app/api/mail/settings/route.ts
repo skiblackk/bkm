@@ -17,7 +17,7 @@ export const dynamic = 'force-dynamic';
 const DEFAULTS = {
   notify_needs_reply: true,
   notify_all_mail: false,
-  auto_draft: true,
+  auto_draft: false,
   out_of_office_enabled: false,
   out_of_office_message: null as string | null,
 };

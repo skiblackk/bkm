@@ -83,13 +83,13 @@ type Settings = {
 async function settingsFor(profileId: string): Promise<Settings> {
   const admin = createSupabaseAdminClient();
   if (!admin) {
-    return { notify_needs_reply: true, notify_all_mail: false, auto_draft: true, out_of_office_enabled: false, out_of_office_message: null };
+    return { notify_needs_reply: true, notify_all_mail: false, auto_draft: false, out_of_office_enabled: false, out_of_office_message: null };
   }
   const { data } = await admin.from('mail_assistant_settings').select('*').eq('profile_id', profileId).maybeSingle();
   return {
     notify_needs_reply: data?.notify_needs_reply ?? true,
     notify_all_mail: data?.notify_all_mail ?? false,
-    auto_draft: data?.auto_draft ?? true,
+    auto_draft: data?.auto_draft ?? false,
     out_of_office_enabled: data?.out_of_office_enabled ?? false,
     out_of_office_message: data?.out_of_office_message ?? null,
   };

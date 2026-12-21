@@ -50,6 +50,8 @@ export async function POST(request: Request) {
       inReplyTo?: string | null;
       /** The message the draft was written for, so the audit trail links them. */
       sourceMessageId?: string | null;
+      /** Original model draft supplied only for approved-edit style learning. */
+      assistantDraftOriginal?: string;
     };
 
     const connection = await getConnection(session.staffId, String(body.connectionId ?? ''));
@@ -103,6 +105,24 @@ export async function POST(request: Request) {
       detail: `Sent to ${to.join(', ')} — "${subject.slice(0, 80)}"${body.sourceMessageId ? ` (in reply to ${body.sourceMessageId})` : ''}`,
       request,
     }).catch(() => undefined);
+
+    // Learning is recorded only after a human-confirmed send, and only as aggregate
+    // word counts. The original/final message bodies are never persisted as learning.
+    const originalDraft = typeof body.assistantDraftOriginal === 'string' && body.assistantDraftOriginal.length <= 20000
+      ? body.assistantDraftOriginal.trim()
+      : '';
+    if (originalDraft && originalDraft !== text) {
+      const wordCount = (value: string) => value.split(/\s+/).filter(Boolean).length;
+      const admin = createSupabaseAdminClient();
+      if (admin) {
+        const { error } = await admin.rpc('record_mail_style_feedback', {
+          p_profile_id: session.staffId,
+          p_original_words: wordCount(originalDraft),
+          p_final_words: wordCount(text),
+        });
+        if (error) console.error('Approved mail style signal could not be recorded:', error.message);
+      }
+    }
 
     // A shared mailbox is a place where "who sent this" matters, so every other
     // granted administrator is told that a colleague acted as the firm.
