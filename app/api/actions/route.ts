@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { deleteClientPermanently } from '@/lib/client-deletion';
-import { getSnapshot, createClient, updateClient, createQuotation, createReport, createTask, updateTask, deleteTask, addTaskComment, addEngagementHandover, listEngagementHandovers, findDuplicateClients, createEngagement, setClientRelationship, setClientLogo, addServiceCharge, recordClientPayment, issueReceipt } from '@/lib/data-access';
+import { getSnapshot, createClient, updateClient, createQuotation, createReport, createTask, updateTask, deleteTask, addTaskComment, addEngagementHandover, listEngagementHandovers, findDuplicateClients, createEngagement, openEngagementFromTemplate, setClientRelationship, setClientLogo, addServiceCharge, recordClientPayment, issueReceipt } from '@/lib/data-access';
 import { z } from 'zod';
 import { getDemoSession, requirePermission } from '@/lib/auth';
 import { isPermissionError } from '@/lib/permissions';
@@ -62,6 +62,17 @@ const actionSchema = z.discriminatedUnion('action', [
     periodLabel: z.string().trim().max(60).optional(),
     managerId: z.string().uuid().nullish(),
     deadline: z.string().trim().min(8, 'A deadline is required.'),
+  }),
+  z.object({
+    action: z.literal('openEngagementFromTemplate'),
+    clientId: z.string().uuid(),
+    templateId: z.string().uuid(),
+    name: z.string().trim().min(3, 'Give the engagement a name.').max(160),
+    periodLabel: z.string().trim().max(60).optional(),
+    managerId: z.string().uuid().nullish(),
+    partnerId: z.string().uuid().nullish(),
+    deadline: z.string().trim().min(8, 'A deadline is required.'),
+    restricted: z.boolean().optional(),
   }),
   z.object({ action: z.literal('checkDuplicateClient'), name: z.string().trim().min(2).max(200), contactEmail: z.string().trim().optional() }),
   z.object({ action: z.literal('deleteClientPermanently'), clientId: z.string().uuid(), confirmFinancial: z.boolean().optional() }),
@@ -198,6 +209,7 @@ export async function POST(request: Request) {
       addTaskComment: 'comment_on_tasks',
       addEngagementHandover: 'manage_clients',
       createEngagement: 'manage_clients',
+      openEngagementFromTemplate: 'manage_clients',
       checkDuplicateClient: 'manage_clients',
     };
     const actionSession = await requirePermission(
@@ -270,6 +282,23 @@ export async function POST(request: Request) {
         actor,
       );
       return NextResponse.json({ snapshot, message: 'Engagement opened.' });
+    }
+    if (input.action === 'openEngagementFromTemplate') {
+      const engagement = await openEngagementFromTemplate(
+        {
+          clientId: input.clientId,
+          templateId: input.templateId,
+          name: input.name,
+          periodLabel: input.periodLabel ?? '',
+          managerId: input.managerId ?? null,
+          partnerId: input.partnerId ?? null,
+          deadline: input.deadline,
+          restricted: input.restricted,
+        },
+        actor,
+      );
+      const snapshot = await getSnapshot();
+      return NextResponse.json({ snapshot, engagement, message: 'Engagement opened from template.' });
     }
     if (input.action === 'checkDuplicateClient') {
       const found = await findDuplicateClients(input.name, input.contactEmail ?? '');

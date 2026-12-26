@@ -25,11 +25,13 @@ import {
   Menu,
   MessageSquareText,
   Plus,
+  Route,
   Search,
   Send,
   ScanLine,
   ShieldCheck,
   UserRound,
+  UserPlus,
   UsersRound,
   X,
   UserCog,
@@ -63,6 +65,7 @@ import { AfricaCoverage, AfricaTaxTable, FinancePulse, FinancialStatementsPanel,
 import { africaTaxRates } from '@/lib/africa-tax-data';
 import { WorkspaceLoading, Skeleton } from './loading-states';
 import { businessDate } from '@/lib/business-clock';
+import { ENGAGEMENT_STAGES, daysInStage } from '@/lib/engagement-templates';
 import NotificationCenter from './notification-center';
 import PrivateMessages from './private-messages';
 import ExecutiveBrief from './executive-brief';
@@ -74,7 +77,7 @@ import TaskBoard from './task-board';
 import { ApprovalToasts, PendingSignupsCard } from './approval-flow';
 import AiAnswer from './ai-answer';
 
-type View = 'dashboard' | 'selfservice' | 'clients' | 'engagements' | 'tasks' | 'staff' | 'quotations' | 'reports' | 'assistant' | 'messages' | 'documents' | 'agent' | 'mail';
+type View = 'dashboard' | 'selfservice' | 'clients' | 'engagements' | 'tasks' | 'staff' | 'quotations' | 'reports' | 'assistant' | 'messages' | 'documents' | 'agent' | 'mail' | 'compliance' | 'review' | 'leads' | 'roadmap';
 type Session = { account: string; name: string; role: string; initials: string; isAdmin: boolean; staffId: string | null; permissions: PermissionId[] } | null;
 
 type DataResponse = { snapshot: DemoSnapshot; metrics: DashboardMetrics; accounting: AccountingSnapshot | null; attendance: { settings: { expectedCheckIn: string; graceMinutes: number }; checkIn: { status: string; checkIn: string | null; checkOut: string | null } | null }; source: string };
@@ -117,6 +120,10 @@ const navItems: NavItem[] = [
   { id: 'staff', label: 'Staff', icon: UsersRound, permission: 'manage_tasks' },
   { id: 'quotations', label: 'Quotations', icon: FileText, permission: 'manage_clients' },
   { id: 'documents', label: 'Documents', icon: FileText, permission: 'manage_documents' },
+  { id: 'compliance', label: 'Compliance calendar', icon: CalendarClock, permission: 'view_compliance', hint: 'Filing deadlines and reminders' },
+  { id: 'review', label: 'Review queue', icon: FileCheck2, permission: 'manage_documents', hint: 'Documents awaiting a decision' },
+  { id: 'leads', label: 'Leads', icon: UserPlus, permission: 'manage_clients', hint: 'Enquiries and consultation pipeline' },
+  { id: 'roadmap', label: 'Roadmap', icon: Route, hint: 'The firm’s Phase 2 plan' },
   { id: 'assistant', label: 'Work assistant', icon: MessageSquareText, permission: 'use_assistant', hint: 'Ask about the firm\u2019s work' },
   { id: 'agent', label: 'Register agent', icon: Bot, permission: 'manage_clients', hint: 'Files clients and suppliers' },
   { id: 'mail', label: 'Mail', icon: Mail, permission: 'read_own_mail', hint: 'Assistant, drafts, out-of-office' },
@@ -141,12 +148,13 @@ const navGroups: { id: string; label: string; icon: typeof Home; items: Array<Vi
   // "Reports" was a generator for a draft preview nobody could find a use for —
   // it has been removed outright, from the rail and from the router below.
   { id: 'delivery', label: 'Work', icon: LayoutList, items: ['tasks', 'engagements'], defaultOpen: true },
-  { id: 'clients', label: 'Clients', icon: BriefcaseBusiness, items: ['clients'], defaultOpen: true },
+  { id: 'clients', label: 'Clients', icon: BriefcaseBusiness, items: ['clients', 'leads'], defaultOpen: true },
   // Quotations and Documents were stranded in Delivery and Clients. Both are
   // the firm's money and its paperwork, which is one place: Finance.
-  { id: 'finance', label: 'Finance', icon: FileCheck2, items: ['quotations', 'documents'], defaultOpen: true },
+  { id: 'finance', label: 'Finance', icon: FileCheck2, items: ['quotations', 'documents', 'compliance', 'review'], defaultOpen: true },
   { id: 'ai', label: 'AI workspace', icon: Sparkles, items: ['mail', 'assistant', 'agent'], defaultOpen: true },
   { id: 'people', label: 'People', icon: Users, items: ['staff', 'messages'] },
+  { id: 'plan', label: 'Plan', icon: Route, items: ['roadmap'] },
 ];
 
 const taskStatuses: TaskStatus[] = ['Not Started', 'In Progress', 'Blocked', 'Submitted', 'Under Review', 'Completed'];
@@ -711,7 +719,335 @@ function InfoStat({ label, value, tone = 'default' }: { label: string; value: nu
 
 function PageTitle({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: React.ReactNode }) { return <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end"><div><div className="eyebrow mb-2">{eyebrow}</div><h1 className="text-[28px] font-semibold tracking-[-0.045em]">{title}</h1><p className="mt-2 text-sm text-slate-500">{description}</p></div>{action}</div>; }
 
-function EngagementsView({ data, refresh, onNavigate }: { data: DemoSnapshot; refresh: (snapshot: DemoSnapshot) => void; onNavigate: (view: View) => void }) {
+/* ---------------------------------------- engagement stage + checklist (M-B) *
+ * The stage pipeline and the evidence checklist for one engagement. The
+ * checklist's percent complete is the source of truth (it replaces the manual
+ * outstanding-documents counter); the stage stepper shows where the job sits,
+ * how long it has been there, and who moved it last.
+ */
+function EngagementStageChecklist({ engagementId, canManage }: { engagementId: string; canManage: boolean }) {
+  type Checklist = {
+    items: Array<{ id: string; description: string; required: boolean; received: boolean; linked_document_id: string | null }>;
+    total: number; received: number; required: number; requiredReceived: number; percent: number;
+    stage: string; stageEnteredAt: string | null; plannedHours: number; restricted: boolean;
+    stageHistory: Array<{ stage: string; actor_id: string | null; note: string; created_at: string }>;
+  };
+  const [data, setData] = useState<Checklist | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true); setError(null);
+    try {
+      const response = await fetch(`/api/engagements/${engagementId}/checklist`);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The checklist could not be loaded.');
+      setData(payload as Checklist);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The checklist could not be loaded.');
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void load(); }, [engagementId]);
+
+  const changeStage = async (stage: string) => {
+    setBusy(stage);
+    try {
+      const response = await fetch(`/api/engagements/${engagementId}/stage`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stage }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The stage could not be changed.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The stage could not be changed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const markReceived = async (itemId: string) => {
+    setBusy(itemId);
+    try {
+      const response = await fetch(`/api/engagements/${engagementId}/checklist`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ itemId }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The item could not be marked received.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The item could not be marked received.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (loading) return <div className="panel p-5"><div className="text-xs text-slate-500">Reading the stage and checklist…</div></div>;
+  if (error && !data) return <div className="panel p-5"><EmptyState title="Could not load" detail={error} /></div>;
+  if (!data) return null;
+
+  const stageIndex = ENGAGEMENT_STAGES.indexOf(data.stage as never);
+
+  return (
+    <div className="panel p-5">
+      <SectionHeader eyebrow="Stage and evidence" title="Progress pipeline" />
+      <div className="mt-4 flex items-center justify-between">
+        <div className="flex items-center gap-1.5">
+          {ENGAGEMENT_STAGES.map((stage, index) => (
+            <div key={stage} className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => canManage && void changeStage(stage)}
+                disabled={!canManage || busy === stage}
+                className={`rounded-md px-2.5 py-1.5 text-[11px] font-bold capitalize transition ${index === stageIndex ? 'bg-teal-700 text-white' : index < stageIndex ? 'bg-teal-50 text-teal-700' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'} ${canManage ? 'cursor-pointer' : 'cursor-default'}`}
+              >
+                {stage.replace('_', ' ')}
+              </button>
+              {index < ENGAGEMENT_STAGES.length - 1 && <span className="text-slate-300">›</span>}
+            </div>
+          ))}
+        </div>
+        <div className="text-right text-[11px] text-slate-500">
+          {data.stageEnteredAt && `${daysInStage(data.stageEnteredAt)}d in current stage`}
+          {data.plannedHours > 0 && <><br />{data.plannedHours}h planned</>}
+        </div>
+      </div>
+
+      <div className="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-[1.2fr_1fr]">
+        <div>
+          <div className="flex items-center justify-between">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.13em] text-slate-400">Evidence checklist</div>
+            <div className="text-xs font-bold tabular text-navy">{data.percent}% · {data.received}/{data.total} received</div>
+          </div>
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100">
+            <div className="h-full rounded-full bg-gold transition-all" style={{ width: `${data.percent}%` }} />
+          </div>
+          <div className="mt-3 divide-y divide-line">
+            {data.items.length === 0 && <p className="py-3 text-xs text-slate-500">No evidence items yet. The template checklist is created when the engagement is opened.</p>}
+            {data.items.map((item) => (
+              <div key={item.id} className="flex items-center gap-3 py-3">
+                <span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${item.received ? 'border-teal-500 bg-teal-500 text-white' : 'border-line bg-white text-slate-400'}`}>
+                  {item.received ? <Check size={12} /> : <span className="text-[10px]">•</span>}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-semibold text-navy">{item.description}</span>
+                  <span className="block text-[11px] text-slate-400">{item.required ? 'Required' : 'Optional'} {item.linked_document_id && '· document linked'}</span>
+                </span>
+                {canManage && !item.received && (
+                  <button onClick={() => void markReceived(item.id)} disabled={busy === item.id} className="rounded-md bg-teal-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-600 disabled:opacity-50">
+                    {busy === item.id ? '…' : 'Received'}
+                  </button>
+                )}
+                {item.received && <Badge tone="teal">Received</Badge>}
+              </div>
+            ))}
+          </div>
+          {error && <div className="mt-3 rounded-md border border-red-200 bg-red-50/60 p-2 text-[11px] font-semibold text-red-700">{error}</div>}
+        </div>
+
+        <div>
+          <div className="text-[10px] font-semibold uppercase tracking-[0.13em] text-slate-400">Stage history</div>
+          {data.stageHistory.length === 0 ? (
+            <p className="mt-2 text-xs leading-5 text-slate-500">No stage changes recorded yet.</p>
+          ) : (
+            <ol className="mt-3 space-y-3">
+              {data.stageHistory.map((entry, index) => (
+                <li key={index} className="relative border-l-2 border-line pl-4">
+                  <span className="absolute -left-[5px] top-1 h-2 w-2 rounded-full bg-gold" />
+                  <div className="text-xs font-semibold capitalize text-navy">{entry.stage.replace('_', ' ')}</div>
+                  <div className="text-[11px] text-slate-400">{new Date(entry.created_at).toLocaleString('en-GB', { timeZone: 'Africa/Nairobi', dateStyle: 'short', timeStyle: 'short' })}</div>
+                  {entry.note && <p className="mt-0.5 text-xs leading-5 text-slate-600">{entry.note}</p>}
+                </li>
+              ))}
+            </ol>
+          )}
+          {data.restricted && <div className="mt-4 rounded-md border border-amber-200 bg-amber-50/60 p-2 text-[11px] font-semibold text-amber-800">Restricted engagement — visible only to assigned members and partners.</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LeadsView({ data }: { data: DemoSnapshot }) {
+  type Lead = { id: string; name: string; company: string; email: string; phone: string; source: string; message: string; stage: string; created_at: string };
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [templates, setTemplates] = useState<Array<{ id: string; name: string; service_type: string }>>([]);
+  const [filter, setFilter] = useState('new');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [converting, setConverting] = useState<Lead | null>(null);
+
+  const load = async () => {
+    setLoading(true); setError(null);
+    try {
+      const [leadsRes, templatesRes] = await Promise.all([
+        fetch('/api/leads'),
+        fetch('/api/engagement-templates'),
+      ]);
+      const leadsPayload = await leadsRes.json();
+      const templatesPayload = await templatesRes.json();
+      if (!leadsRes.ok) throw new Error(leadsPayload.error ?? 'Leads could not be loaded.');
+      setLeads(leadsPayload.leads ?? []);
+      setTemplates(templatesPayload.templates ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Leads could not be loaded.');
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void load(); }, []);
+
+  const moveStage = async (id: string, stage: string) => {
+    setBusy(id);
+    try {
+      const response = await fetch(`/api/leads/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stage }) });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The stage could not be changed.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The stage could not be changed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const stageTone = (stage: string): 'neutral' | 'teal' | 'amber' | 'danger' | 'purple' => {
+    if (stage === 'won') return 'teal';
+    if (stage === 'lost') return 'danger';
+    if (stage === 'proposal_sent') return 'purple';
+    if (stage === 'call_booked') return 'amber';
+    return 'neutral';
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageTitle
+        eyebrow="Consultation pipeline"
+        title="Leads"
+        description="Website and manual enquiries before they become clients. A new lead triggers a Mail Assistant draft reply for approval; converting a lead opens a client and an engagement together."
+        action={<button onClick={() => void load()} className="rounded-md border border-line bg-white px-3 py-2 text-xs font-semibold text-navy hover:border-gold">Refresh</button>}
+      />
+
+      <div className="flex items-center gap-2">
+        {['new', 'call_booked', 'proposal_sent', 'won', 'lost'].map((stage) => (
+          <button key={stage} onClick={() => setFilter(stage)} className={`rounded-md border px-2.5 py-1.5 text-[11px] font-semibold capitalize transition ${filter === stage ? 'border-gold bg-gold/10 text-navy' : 'border-line bg-white text-slate-500 hover:text-navy'}`}>
+            {stage.replace('_', ' ')}
+          </button>
+        ))}
+      </div>
+
+      <div className="panel overflow-hidden">
+        {loading ? (
+          <div className="p-8"><EmptyState title="Loading" detail="Reading the pipeline." /></div>
+        ) : error ? (
+          <div className="p-8"><EmptyState title="Could not load" detail={error} /><button onClick={() => void load()} className="mt-4 rounded-md bg-navy px-4 py-2 text-xs font-semibold text-white hover:bg-[#1b255d]">Try again</button></div>
+        ) : leads.length === 0 ? (
+          <div className="p-8"><EmptyState title="No leads here" detail="Website enquiries and manual entries will appear here, staged and ready to work." /></div>
+        ) : (
+          <div className="divide-y divide-line">
+            {leads.map((lead) => (
+              <div key={lead.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="block truncate text-sm font-semibold text-navy">{lead.name}{lead.company ? ` · ${lead.company}` : ''}</span>
+                    <Badge tone={stageTone(lead.stage)}>{lead.stage.replace('_', ' ')}</Badge>
+                  </div>
+                  <div className="mt-1 truncate text-xs text-slate-500">{lead.email || lead.phone || 'no contact'} · from {lead.source}</div>
+                  {lead.message && <p className="mt-1 line-clamp-2 text-xs leading-5 text-slate-500">{lead.message}</p>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <select className="field w-auto" value={lead.stage} onChange={(event) => void moveStage(lead.id, event.target.value)} disabled={busy === lead.id}>
+                    {['new', 'call_booked', 'proposal_sent', 'won', 'lost'].map((stage) => <option key={stage} value={stage}>{stage.replace('_', ' ')}</option>)}
+                  </select>
+                  {lead.stage !== 'won' && lead.stage !== 'lost' && (
+                    <button onClick={() => setConverting(lead)} className="rounded-md bg-teal-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-600">Convert</button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {converting && (
+        <ConvertLeadDialog
+          lead={converting}
+          templates={templates}
+          staff={data.staff}
+          onClose={() => setConverting(null)}
+          onConverted={() => { setConverting(null); void load(); }}
+        />
+      )}
+      {error && <div className="rounded-md border border-red-200 bg-red-50/60 p-3 text-xs font-semibold text-red-700">{error}</div>}
+    </div>
+  );
+}
+
+function ConvertLeadDialog({ lead, templates, staff, onClose, onConverted }: {
+  lead: { id: string; name: string; company: string };
+  templates: Array<{ id: string; name: string; service_type: string }>;
+  staff: DemoSnapshot['staff'];
+  onClose: () => void;
+  onConverted: () => void;
+}) {
+  const [templateId, setTemplateId] = useState(templates[0]?.id ?? '');
+  const [engagementName, setEngagementName] = useState(`${lead.company || lead.name} engagement`);
+  const [deadline, setDeadline] = useState(businessDate());
+  const [managerId, setManagerId] = useState(staff[0]?.id ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async () => {
+    setSaving(true); setError('');
+    try {
+      const response = await fetch(`/api/leads/${lead.id}/convert`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ templateId, engagementName, engagementDeadline: deadline, managerId: managerId || null }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The lead could not be converted.');
+      onConverted();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The lead could not be converted.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy/40 p-4" onClick={onClose}>
+      <div className="panel w-full max-w-lg p-6" onClick={(event) => event.stopPropagation()}>
+        <div className="flex items-start justify-between">
+          <SectionHeader eyebrow="Convert lead" title={`${lead.name} → client + engagement`} />
+          <button onClick={onClose} className="text-xs text-slate-500 hover:text-navy">Cancel</button>
+        </div>
+        <div className="mt-4 space-y-3">
+          <Field label="Template">
+            <select className="field" value={templateId} onChange={(event) => setTemplateId(event.target.value)}>
+              {templates.map((template) => <option key={template.id} value={template.id}>{template.name} ({template.service_type})</option>)}
+            </select>
+          </Field>
+          <Field label="Engagement name">
+            <input className="field" value={engagementName} onChange={(event) => setEngagementName(event.target.value)} />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Deadline"><input type="date" className="field" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></Field>
+            <Field label="Held by"><select className="field" value={managerId} onChange={(event) => setManagerId(event.target.value)}>{staff.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></Field>
+          </div>
+          {error && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div>}
+        </div>
+        <button onClick={() => void submit()} disabled={saving || !templateId || engagementName.trim().length < 3} className="mt-5 w-full rounded-lg bg-teal-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-teal-600 disabled:opacity-50">
+          {saving ? 'Converting…' : 'Convert to client and engagement'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function EngagementsView({ data, refresh, onNavigate, canManage }: { data: DemoSnapshot; refresh: (snapshot: DemoSnapshot) => void; onNavigate: (view: View) => void; canManage: boolean }) {
   const [selectedId, setSelectedId] = useState<string>('');
   const [creating, setCreating] = useState(false);
   const [handovers, setHandovers] = useState<HandoverNote[]>([]);
@@ -853,6 +1189,10 @@ function EngagementsView({ data, refresh, onNavigate }: { data: DemoSnapshot; re
                   <InfoStat label="Tasks" value={data.tasks.filter((task) => task.engagementId === selected.id).length} />
                   <InfoStat label="Documents" value={selected.documentCount} />
                   <InfoStat label="Handover notes" value={loadingNotes ? '—' : handovers.length} />
+                </div>
+
+                <div className="mt-5">
+                  <EngagementStageChecklist engagementId={selected.id} canManage={canManage} />
                 </div>
 
                 {latest ? (
@@ -1071,15 +1411,33 @@ function CreateEngagementForm({ data, refresh, onClose, onCreated }: {
 }) {
   const [form, setForm] = useState({
     clientId: data.clients[0]?.id ?? '',
+    templateId: '',
     name: '',
     serviceType: 'Audit',
     periodLabel: '',
     deadline: businessDate(),
     managerId: data.staff[0]?.id ?? '',
   });
+  const [templates, setTemplates] = useState<Array<{ id: string; name: string; service_type: string; default_planned_hours: number; default_tasks: string[] }>>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const update = (key: keyof typeof form, value: string) => setForm((current) => ({ ...current, [key]: value }));
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch('/api/engagement-templates');
+        const payload = await response.json();
+        if (!cancelled) setTemplates(payload.templates ?? []);
+      } catch {
+        /* templates are optional scaffolding; the form still works without them */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const selectedTemplate = templates.find((template) => template.id === form.templateId) ?? null;
 
   const submit = async () => {
     setSaving(true); setError('');
@@ -1087,7 +1445,15 @@ function CreateEngagementForm({ data, refresh, onClose, onCreated }: {
       const response = await fetch('/api/actions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'createEngagement', ...form, managerId: form.managerId || null }),
+        body: JSON.stringify({
+          action: 'openEngagementFromTemplate',
+          clientId: form.clientId,
+          templateId: form.templateId,
+          name: form.name,
+          periodLabel: form.periodLabel,
+          managerId: form.managerId || null,
+          deadline: form.deadline,
+        }),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? 'The engagement could not be opened.');
@@ -1116,9 +1482,17 @@ function CreateEngagementForm({ data, refresh, onClose, onCreated }: {
             {data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
           </select>
         </Field>
-        <Field label="Service">
-          <select className="field" value={form.serviceType} onChange={(event) => update('serviceType', event.target.value)}>
-            {['Audit', 'Tax', 'Accounting', 'Advisory', 'Payroll', 'Company secretarial'].map((option) => <option key={option}>{option}</option>)}
+        <Field label="Template">
+          <select
+            className="field"
+            value={form.templateId}
+            onChange={(event) => {
+              const template = templates.find((item) => item.id === event.target.value);
+              setForm((current) => ({ ...current, templateId: event.target.value, serviceType: template?.service_type ?? current.serviceType }));
+            }}
+          >
+            <option value="">— Choose a template —</option>
+            {templates.map((template) => <option key={template.id} value={template.id}>{template.name} ({template.service_type})</option>)}
           </select>
         </Field>
         <Field label="Engagement name *">
@@ -1136,8 +1510,13 @@ function CreateEngagementForm({ data, refresh, onClose, onCreated }: {
           </select>
         </Field>
       </div>
+      {selectedTemplate && (
+        <div className="mt-3 rounded-md border border-line bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          {selectedTemplate.name} brings {selectedTemplate.default_tasks.length} default task{selectedTemplate.default_tasks.length === 1 ? '' : 's'} and {selectedTemplate.default_planned_hours} planned hour{selectedTemplate.default_planned_hours === 1 ? '' : 's'}. Tasks, the evidence checklist and the client's deadlines are created together.
+        </div>
+      )}
       {error && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div>}
-      <button type="button" disabled={saving || form.name.trim().length < 3 || !form.clientId} onClick={() => void submit()} className="mt-4 rounded-lg bg-navy px-4 py-2.5 text-xs font-bold text-white transition hover:bg-navy-deep disabled:opacity-50">
+      <button type="button" disabled={saving || form.name.trim().length < 3 || !form.clientId || !form.templateId} onClick={() => void submit()} className="mt-4 rounded-lg bg-navy px-4 py-2.5 text-xs font-bold text-white transition hover:bg-navy-deep disabled:opacity-50">
         {saving ? 'Opening…' : 'Open engagement'}
       </button>
     </div>
@@ -1318,6 +1697,494 @@ function QuotationsView({ data }: { data: DemoSnapshot }) {
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="block"><span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.13em] text-slate-500">{label}</span>{children}</label>; }
 
+/* ------------------------------------------------- compliance calendar (M-A) *
+ * The firm's filing calendar. Deadlines are generated from each client's
+ * obligations, statuses move as they are filed or acknowledged, and overdue
+ * items are flagged and nudged. Managers and staff see only their own
+ * assignments; the summary card row is the at-a-glance health check.
+ */
+type ComplianceDeadline = {
+  id: string;
+  client_id: string;
+  obligation: string;
+  category: string;
+  period_label: string;
+  due_date: string;
+  status: string;
+  requires_proof: boolean;
+  proof: string | null;
+  reminder_log: unknown[];
+  completed_by: string | null;
+  completed_at: string | null;
+};
+type ComplianceSummary = {
+  total: number;
+  dueThisMonth: number;
+  overdue: number;
+  dueIn7Days: number;
+  dueIn30Days: number;
+};
+
+function todayKey() {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  return parts; // YYYY-MM-DD in en-CA
+}
+
+function daysUntil(dueDate: string) {
+  const today = todayKey();
+  const [ty, tm, td] = today.split('-').map(Number);
+  const [dy, dm, dd] = dueDate.split('-').map(Number);
+  const a = Date.UTC(ty, tm - 1, td);
+  const b = Date.UTC(dy, dm - 1, dd);
+  return Math.round((b - a) / 86_400_000);
+}
+
+const statusTone = (status: string): 'neutral' | 'teal' | 'amber' | 'danger' | 'purple' => {
+  switch (status) {
+    case 'filed':
+    case 'paid':
+      return 'teal';
+    case 'acknowledgement_saved':
+    case 'in_progress':
+      return 'purple';
+    case 'overdue':
+      return 'danger';
+    default:
+      return 'neutral';
+  }
+};
+
+function ComplianceView({
+  session,
+  clients,
+  onChanged,
+}: {
+  session: NonNullable<Session>;
+  clients: Array<{ id: string; name: string }>;
+  onChanged: () => void;
+}) {
+  const canManage = session.isAdmin || session.permissions.includes('manage_compliance');
+  const [deadlines, setDeadlines] = useState<ComplianceDeadline[]>([]);
+  const [summary, setSummary] = useState<ComplianceSummary | null>(null);
+  const [scope, setScope] = useState<string>('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<string>('all');
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetch('/api/compliance', { headers: { Accept: 'application/json' } });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'Compliance records could not be loaded.');
+      setDeadlines((payload.deadlines ?? []) as ComplianceDeadline[]);
+      setSummary((payload.summary ?? null) as ComplianceSummary | null);
+      setScope(payload.scope ?? '');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Compliance records could not be loaded.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { void load(); }, []);
+
+  const clientName = (id: string) => clients.find((client) => client.id === id)?.name ?? '—';
+
+  const generate = async () => {
+    setBusy('generate');
+    try {
+      const response = await fetch('/api/compliance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'generate' }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'Deadlines could not be generated.');
+      onChanged();
+      void load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Deadlines could not be generated.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const sweep = async () => {
+    setBusy('sweep');
+    try {
+      const response = await fetch('/api/compliance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sweep' }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The reminder sweep could not run.');
+      onChanged();
+      void load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The reminder sweep could not run.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setStatus = async (id: string, status: string) => {
+    setBusy(id);
+    try {
+      const response = await fetch(`/api/compliance/deadlines/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The deadline could not be updated.');
+      onChanged();
+      void load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The deadline could not be updated.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const filtered = [...deadlines]
+    .filter((deadline) => filter === 'all' || deadline.status === filter)
+    .sort((a, b) => a.due_date.localeCompare(b.due_date));
+
+  return (
+    <div className="space-y-5">
+      <PageTitle
+        eyebrow="Filing calendar"
+        title="Compliance calendar"
+        description={scope === 'all clients'
+          ? 'Every filing deadline across the firm, generated from each client’s obligations.'
+          : 'Your filing deadlines, generated from the obligations on your assigned clients.'}
+        action={canManage && <div className="flex gap-2">
+          <button onClick={() => void sweep()} disabled={busy === 'sweep'} className="rounded-md border border-line bg-white px-3 py-2 text-xs font-semibold text-navy hover:border-gold disabled:opacity-50">
+            {busy === 'sweep' ? 'Running…' : 'Run reminder sweep'}
+          </button>
+          <button onClick={() => void generate()} disabled={busy === 'generate'} className="rounded-md bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-600 disabled:opacity-50">
+            {busy === 'generate' ? 'Generating…' : 'Generate deadlines'}
+          </button>
+        </div>}
+      />
+
+      {summary && (
+        <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <div className="panel p-4"><InfoStat label="Total deadlines" value={summary.total} /></div>
+          <div className="panel p-4"><InfoStat label="Due this month" value={summary.dueThisMonth} tone="amber" /></div>
+          <div className="panel p-4"><InfoStat label="Due in 7 days" value={summary.dueIn7Days} tone="amber" /></div>
+          <div className="panel p-4"><InfoStat label="Due in 30 days" value={summary.dueIn30Days} /></div>
+          <div className="panel p-4"><InfoStat label="Overdue" value={summary.overdue} tone="amber" /></div>
+        </section>
+      )}
+
+      <div className="panel overflow-hidden">
+        <div className="flex flex-col gap-3 border-b border-line px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="eyebrow">Deadlines</div>
+            <div className="mt-1 text-sm font-semibold">{filtered.length} of {deadlines.length} shown</div>
+          </div>
+          <div className="flex items-center gap-2">
+            {['all', 'pending', 'in_progress', 'filed', 'overdue'].map((option) => (
+              <button
+                key={option}
+                onClick={() => setFilter(option)}
+                className={`rounded-md border px-2.5 py-1.5 text-[11px] font-semibold capitalize transition ${filter === option ? 'border-gold bg-gold/10 text-navy' : 'border-line bg-white text-slate-500 hover:text-navy'}`}
+              >
+                {option.replace('_', ' ')}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="p-8"><EmptyState title="Loading deadlines" detail="Reading the filing calendar." /></div>
+        ) : error ? (
+          <div className="p-8">
+            <EmptyState title="Could not load the calendar" detail={error} />
+            <button onClick={() => void load()} className="mt-4 rounded-md bg-navy px-4 py-2 text-xs font-semibold text-white hover:bg-[#1b255d]">Try again</button>
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="p-8"><EmptyState title="No deadlines yet" detail="Generate deadlines from each client's obligations, or adjust the filter." /></div>
+        ) : (
+          <div className="divide-y divide-line">
+            {filtered.map((deadline) => {
+              const days = daysUntil(deadline.due_date);
+              const isOverdue = deadline.status === 'overdue' || (deadline.status !== 'filed' && deadline.status !== 'paid' && deadline.status !== 'waived' && days < 0);
+              const urgency = isOverdue ? 'danger' : days <= 7 ? 'amber' : 'neutral';
+              return (
+                <div key={deadline.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="block truncate text-sm font-semibold text-navy">{deadline.obligation}</span>
+                      <Badge tone={statusTone(deadline.status)}>{deadline.status.replace('_', ' ')}</Badge>
+                    </div>
+                    <div className="mt-1 truncate text-xs text-slate-500">
+                      {clientName(deadline.client_id)} · {deadline.category} · {deadline.period_label}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-4 sm:w-44">
+                    <div>
+                      <div className="text-xs font-semibold tabular text-navy">{deadline.due_date}</div>
+                      <div className={`text-[11px] font-semibold ${urgency === 'danger' ? 'text-red-600' : urgency === 'amber' ? 'text-amber-700' : 'text-slate-400'}`}>
+                        {deadline.status === 'filed' || deadline.status === 'paid' ? 'Completed' : days === 0 ? 'Due today' : days < 0 ? `${Math.abs(days)}d overdue` : `in ${days}d`}
+                      </div>
+                    </div>
+                    {canManage && deadline.status !== 'filed' && deadline.status !== 'paid' && deadline.status !== 'waived' && (
+                      <button
+                        onClick={() => void setStatus(deadline.id, 'filed')}
+                        disabled={busy === deadline.id}
+                        className="rounded-md bg-teal-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-600 disabled:opacity-50"
+                      >
+                        {busy === deadline.id ? '…' : 'File it'}
+                      </button>
+                    )}
+                    {canManage && deadline.status === 'filed' && (
+                      <span className="text-[11px] font-semibold text-teal-700">{deadline.proof ? 'Filed w/ proof' : 'Filed'}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      {error && (
+        <div className="rounded-md border border-red-200 bg-red-50/60 p-3 text-xs font-semibold text-red-700">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DocumentReviewQueue() {
+  type ReviewDoc = {
+    id: string; filename: string; documentType: string | null; classification: string | null;
+    clientMatch: string | null; period: string | null; confidence: number | null;
+    reviewStatus: string; issues: string[]; checksum: string; createdAt: string;
+  };
+  const [docs, setDocs] = useState<ReviewDoc[]>([]);
+  const [summary, setSummary] = useState({ filed: 0, needsReview: 0, broken: 0 });
+  const [filter, setFilter] = useState('needs_review');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true); setError(null);
+    try {
+      const response = await fetch(`/api/documents/review-queue?status=${filter}`);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The review queue could not be loaded.');
+      setDocs(payload.documents ?? []);
+      setSummary(payload.summary ?? { filed: 0, needsReview: 0, broken: 0 });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The review queue could not be loaded.');
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void load(); }, [filter]);
+
+  const act = async (id: string, action: 'approve' | 'flag') => {
+    setBusy(id);
+    try {
+      const response = await fetch(`/api/documents/${id}/review`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'The action could not be applied.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The action could not be applied.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const tone = (status: string): 'neutral' | 'teal' | 'amber' | 'danger' => status === 'filed' ? 'teal' : status === 'broken' ? 'danger' : 'amber';
+
+  return (
+    <div className="space-y-5">
+      <PageTitle
+        eyebrow="Document register"
+        title="Review queue"
+        description="Uploads are classified automatically. Anything below the confidence threshold, or carrying an issue, waits here for a staff decision — approve, reclassify or flag."
+        action={<button onClick={() => void load()} className="rounded-md border border-line bg-white px-3 py-2 text-xs font-semibold text-navy hover:border-gold">Refresh</button>}
+      />
+
+      <section className="grid grid-cols-3 gap-3">
+        <div className="panel p-4"><InfoStat label="Filed" value={summary.filed} /></div>
+        <div className="panel p-4"><InfoStat label="Needs review" value={summary.needsReview} tone="amber" /></div>
+        <div className="panel p-4"><InfoStat label="Broken" value={summary.broken} tone="amber" /></div>
+      </section>
+
+      <div className="panel overflow-hidden">
+        <div className="flex items-center justify-between border-b border-line px-5 py-4">
+          <div className="text-sm font-semibold">{filter === 'all' ? 'All non-filed' : filter === 'broken' ? 'Broken' : 'Needs review'} · {docs.length}</div>
+          <div className="flex items-center gap-2">
+            {['needs_review', 'broken', 'all'].map((option) => (
+              <button key={option} onClick={() => setFilter(option)} className={`rounded-md border px-2.5 py-1.5 text-[11px] font-semibold capitalize transition ${filter === option ? 'border-gold bg-gold/10 text-navy' : 'border-line bg-white text-slate-500 hover:text-navy'}`}>
+                {option.replace('_', ' ')}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="p-8"><EmptyState title="Loading" detail="Reading the register." /></div>
+        ) : error ? (
+          <div className="p-8"><EmptyState title="Could not load" detail={error} /><button onClick={() => void load()} className="mt-4 rounded-md bg-navy px-4 py-2 text-xs font-semibold text-white hover:bg-[#1b255d]">Try again</button></div>
+        ) : docs.length === 0 ? (
+          <div className="p-8"><EmptyState title="Nothing waiting" detail="The review queue is clear — every classified document has been approved or flagged." /></div>
+        ) : (
+          <div className="divide-y divide-line">
+            {docs.map((doc) => (
+              <div key={doc.id} className="flex flex-col gap-2 px-5 py-4 sm:flex-row sm:items-center">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="block truncate text-sm font-semibold text-navy">{doc.filename}</span>
+                    <Badge tone={tone(doc.reviewStatus)}>{doc.reviewStatus.replace('_', ' ')}</Badge>
+                  </div>
+                  <div className="mt-1 truncate text-xs text-slate-500">
+                    {doc.documentType ?? 'Unclassified'} · {doc.classification ?? '—'} {doc.period ? `· ${doc.period}` : ''}
+                  </div>
+                  {doc.issues.length > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {doc.issues.map((issue) => <Badge key={issue} tone="danger">{issue.replace('_', ' ')}</Badge>)}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-4 sm:w-52">
+                  <div className="text-right">
+                    <div className="text-xs font-semibold tabular text-navy">{doc.confidence != null ? `${Math.round(doc.confidence * 100)}%` : '—'}</div>
+                    <div className="text-[10px] text-slate-400">confidence</div>
+                  </div>
+                  <button onClick={() => void act(doc.id, 'approve')} disabled={busy === doc.id} className="rounded-md bg-teal-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-600 disabled:opacity-50">Approve</button>
+                  <button onClick={() => void act(doc.id, 'flag')} disabled={busy === doc.id} className="rounded-md border border-line bg-white px-2.5 py-1.5 text-[11px] font-semibold text-navy hover:border-gold disabled:opacity-50">Flag</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {error && <div className="rounded-md border border-red-200 bg-red-50/60 p-3 text-xs font-semibold text-red-700">{error}</div>}
+    </div>
+  );
+}
+
+/**
+ * Module I — Roadmap. The firm's Phase 2 plan, each item priced and scheduled
+ * separately. Everything here is Coming Soon, so the client sees the direction
+ * of travel without mistaking a plan for a delivered feature.
+ */
+const ROADMAP_PHASES: Array<{ id: string; title: string; blurb: string; items: Array<{ title: string; detail: string }> }> = [
+  {
+    id: 'time-billing',
+    title: 'Time, billing and budgets',
+    blurb: 'Track hours against budget and bill by engagement effort.',
+    items: [
+      { title: 'Time sheets', detail: 'Staff time capture against engagements and tasks.' },
+      { title: 'Budget versus actual hours', detail: 'Live comparison of planned effort against recorded time.' },
+      { title: 'Billing by engagement hours', detail: 'Turn approved time into an invoice draft.' },
+    ],
+  },
+  {
+    id: 'audit-papers',
+    title: 'Audit working papers',
+    blurb: 'The audit file, built and locked as evidence accumulates.',
+    items: [
+      { title: 'Trial balance import', detail: 'Ingest a client trial balance into working papers.' },
+      { title: 'Lead schedules and sampling', detail: 'Compose schedules and select samples with a trail.' },
+      { title: 'Management letter generator', detail: 'Draft the management letter from findings.' },
+      { title: 'File archiving and locking', detail: 'Archive a completed file and lock it against edits.' },
+    ],
+  },
+  {
+    id: 'payroll-bank',
+    title: 'Payroll and reconciliation',
+    blurb: 'Pay runs and bank reconciliation brought into the same workspace.',
+    items: [
+      { title: 'Payroll run tracking and payslips', detail: 'Run pay, track status and issue payslips.' },
+      { title: 'Bank and M-Pesa reconciliation', detail: 'Match statement lines to the ledger.' },
+    ],
+  },
+  {
+    id: 'sector-packs',
+    title: 'Sector compliance packs',
+    blurb: 'Ready-made templates for the sectors BKM serves.',
+    items: [
+      { title: 'SACCO, NGO and public sector packs', detail: 'Sector-specific templates and obligations.' },
+    ],
+  },
+  {
+    id: 'knowledge',
+    title: 'Knowledge base and query assistant',
+    blurb: 'Answers drawn from stored documents, with references.',
+    items: [
+      { title: 'Query Assistant', detail: 'Answers questions from stored documents and cites them.' },
+    ],
+  },
+  {
+    id: 'client-portal',
+    title: 'Client portal and secure uploads',
+    blurb: 'A client-facing channel for documents and secure links.',
+    items: [
+      { title: 'Client portal', detail: 'A dedicated client login for uploads and status.' },
+      { title: 'Secure upload links', detail: 'Expiring, authenticated links for one-off deliveries.' },
+    ],
+  },
+];
+
+function RoadmapView() {
+  return (
+    <div className="space-y-5">
+      <PageTitle
+        eyebrow="Plan"
+        title="Roadmap"
+        description="Where BKM Operations Hub is headed next. Each phase is scoped and priced separately — nothing here is built yet."
+        action={<Badge tone="amber">Coming soon</Badge>}
+      />
+      <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-4 text-xs leading-6 text-amber-900">
+        The modules on this roadmap are planned for future phases. They are listed so the plan is visible and each one can be
+        scheduled and priced on its own merits. Nothing on this page is a delivered feature yet.
+      </div>
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+        {ROADMAP_PHASES.map((phase) => (
+          <section key={phase.id} className="panel overflow-hidden">
+            <div className="flex items-center justify-between border-b border-line bg-slate-50 px-5 py-4">
+              <div>
+                <div className="eyebrow text-navy/60">{phase.id}</div>
+                <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em]">{phase.title}</h2>
+                <p className="mt-1 text-xs text-slate-500">{phase.blurb}</p>
+              </div>
+              <Badge tone="neutral">Coming soon</Badge>
+            </div>
+            <ul className="divide-y divide-line">
+              {phase.items.map((item) => (
+                <li key={item.title} className="flex items-start gap-3 px-5 py-4">
+                  <span className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-400">
+                    <Clock3 size={13} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-navy">{item.title}</div>
+                    <div className="mt-0.5 text-xs text-slate-500">{item.detail}</div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ReportsView({ data, refresh }: { data: DemoSnapshot; refresh: (snapshot: DemoSnapshot) => void }) { const [clientId, setClientId] = useState(data.clients[0]?.id ?? ''); const engagements = data.engagements.filter((engagement) => engagement.clientId === clientId); const [engagementId, setEngagementId] = useState(engagements[0]?.id ?? ''); const [reportType, setReportType] = useState('Engagement status summary'); const [generated, setGenerated] = useState(false); useEffect(() => { if (!engagements.some((engagement) => engagement.id === engagementId)) setEngagementId(engagements[0]?.id ?? ''); }, [clientId]); const selectedClient = data.clients.find((client) => client.id === clientId); const selectedEngagement = data.engagements.find((engagement) => engagement.id === engagementId); const generate = async () => { const response = await fetch('/api/actions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'createReport', clientId, engagementId, reportType }) }); const payload = await response.json(); if (payload.snapshot) { refresh(payload.snapshot); setGenerated(true); } }; return <div className="space-y-5"><PageTitle eyebrow="Reporting workflow" title="Reports" description="Generate a structured draft preview from current engagement records; this is not an official audit opinion." action={<Badge tone="amber">DRAFT</Badge>} /><div className="grid grid-cols-1 gap-5 xl:grid-cols-[0.82fr_1.18fr]"><div className="panel p-5"><SectionHeader eyebrow="Generator" title="New report preview" /><div className="space-y-4"><Field label="Client"><select value={clientId} onChange={(event) => setClientId(event.target.value)} className="field">{data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></Field><Field label="Engagement"><select value={engagementId} onChange={(event) => setEngagementId(event.target.value)} className="field">{engagements.map((engagement) => <option key={engagement.id} value={engagement.id}>{engagement.name}</option>)}</select></Field><Field label="Report type"><select value={reportType} onChange={(event) => setReportType(event.target.value)} className="field"><option>Engagement status summary</option><option>Outstanding evidence report</option><option>Management review brief</option></select></Field><div className="rounded-md border border-amber-200 bg-amber-50/60 p-3 text-xs leading-5 text-amber-900">Generated documents are clearly marked as drafts and do not represent an official audit opinion or client deliverable.</div><button onClick={generate} className="flex w-full items-center justify-center gap-2 rounded-md bg-teal-700 px-4 py-3 text-xs font-semibold text-white hover:bg-teal-600"><FileCheck2 size={14} /> Generate draft preview</button>{generated && <div className="flex items-center gap-2 text-xs font-semibold text-teal-700"><Check size={14} /> Report draft saved to the engagement record.</div>}</div></div><div className="panel overflow-hidden"><div className="border-b border-line bg-slate-50 px-6 py-4"><div className="flex items-center justify-between"><div><div className="eyebrow">Preview document</div><div className="mt-1 text-sm font-semibold">{reportType}</div></div><Badge tone="amber">DRAFT</Badge></div></div><div className="p-7"><div className="flex items-start justify-between border-b border-line pb-5"><div><div className="text-lg font-semibold tracking-[-0.03em]">BKM Associates</div><div className="mt-1 text-xs text-slate-500">Internal engagement report</div></div><div className="text-right text-xs text-slate-500">Reference: DRAFT-{selectedEngagement?.id?.toUpperCase()?.slice(0, 6)}</div></div><div className="py-6"><div className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-400">Prepared for</div><h3 className="mt-2 text-xl font-semibold tracking-[-0.03em]">{selectedClient?.name}</h3><div className="mt-1 text-sm text-slate-500">{selectedEngagement?.name} · {selectedEngagement?.type}</div></div><div className="grid grid-cols-3 gap-4 border-y border-line py-5"><InfoStat label="Status" value={selectedEngagement?.status ?? '—'} /><InfoStat label="Progress" value={`${selectedEngagement?.progress ?? 0}%`} /><InfoStat label="Deadline" value={selectedEngagement?.deadline ?? '—'} /></div><div className="mt-6 space-y-4"><div><div className="eyebrow">Executive summary</div><p className="mt-2 text-sm leading-6 text-slate-600">The engagement is currently {selectedEngagement?.status?.toLowerCase()} at {selectedEngagement?.progress}% completion. The current work queue contains {data.tasks.filter((task) => task.engagementId === engagementId && task.status !== 'Completed').length} open tasks and {selectedEngagement?.outstandingDocuments ?? 0} outstanding evidence requests.</p></div><div><div className="eyebrow">Management attention</div><div className="mt-2 border-l-2 border-amber-500 bg-amber-50/60 p-4 text-sm leading-6 text-amber-900">{selectedEngagement?.reviewNote ?? 'Select an engagement to see current context.'}</div></div></div><div className="mt-7 border-t border-line pt-4 text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-700">DRAFT — not an official audit opinion</div></div></div></div></div>; }
 
 export default function WorkspaceApp({ initialView = 'dashboard' }: { initialView?: View } = {}) {
@@ -1412,8 +2279,12 @@ export default function WorkspaceApp({ initialView = 'dashboard' }: { initialVie
   if (staffDay.state === 'blocked') return <SessionBlocked error={staffDay.error ?? 'Your session could not be opened.'} onSignOut={() => void endSession()} />;
   if (staffDay.state !== 'ready') return <ArrivalGate session={session} busy={false} error={staffDay.error} onArrive={() => void arrival()} />;
 
-  const canAccess = (item: (typeof navItems)[number]) => session.isAdmin || !item.permission || session.permissions.includes(item.permission); const renderView = () => { const requested = navItems.find((item) => item.id === view); if (requested && !canAccess(requested)) return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; switch (view) { case 'selfservice': return <div className="space-y-5"><EmployeeSelfService /><DesktopAlertsCard /></div>; case 'clients': return <ClientsView data={data.snapshot} onNavigate={navigate} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'engagements': return <EngagementsView data={data.snapshot} onNavigate={navigate} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'tasks': return <div className="space-y-5"><PageTitle eyebrow="Delivery" title="Tasks" description="Everything assigned to you, and everything you are accountable for across the firm." /><TaskBoard me={{ id: session.staffId ?? session.account, name: session.name }} canAssign={session.isAdmin || session.permissions.includes('assign_tasks') || session.permissions.includes('manage_tasks')} canDeleteAny={session.isAdmin || session.permissions.includes('delete_team_tasks')} onChanged={() => void loadData()} /></div>; case 'staff': return <StaffView data={data.snapshot} />; case 'quotations': return <QuotationsView data={data.snapshot} />; case 'assistant': return <AssistantPanel clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} counts={{ engagements: data.snapshot.engagements.length, tasks: data.snapshot.tasks.length, activities: data.snapshot.activities.length }} />; case 'agent': return <div className="space-y-5"><PageTitle eyebrow="Automation" title="Register agent" description="File clients and suppliers by conversation. It works out whether BKM services or pays them, and can find broken records." /><ClientAgent onChanged={() => void loadData()} /></div>;
+  const canAccess = (item: (typeof navItems)[number]) => session.isAdmin || !item.permission || session.permissions.includes(item.permission); const renderView = () => { const requested = navItems.find((item) => item.id === view); if (requested && !canAccess(requested)) return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; switch (view) { case 'selfservice': return <div className="space-y-5"><EmployeeSelfService /><DesktopAlertsCard /></div>; case 'clients': return <ClientsView data={data.snapshot} onNavigate={navigate} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'engagements': return <EngagementsView data={data.snapshot} onNavigate={navigate} canManage={session.isAdmin || session.permissions.includes('manage_engagements') || session.permissions.includes('manage_clients')} refresh={(snapshot) => setData({ ...data, snapshot, metrics: getMetrics(snapshot), source: data.source })} />; case 'tasks': return <div className="space-y-5"><PageTitle eyebrow="Delivery" title="Tasks" description="Everything assigned to you, and everything you are accountable for across the firm." /><TaskBoard me={{ id: session.staffId ?? session.account, name: session.name }} canAssign={session.isAdmin || session.permissions.includes('assign_tasks') || session.permissions.includes('manage_tasks')} canDeleteAny={session.isAdmin || session.permissions.includes('delete_team_tasks')} onChanged={() => void loadData()} /></div>; case 'staff': return <StaffView data={data.snapshot} />; case 'quotations': return <QuotationsView data={data.snapshot} />; case 'assistant': return <AssistantPanel clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} counts={{ engagements: data.snapshot.engagements.length, tasks: data.snapshot.tasks.length, activities: data.snapshot.activities.length }} />; case 'agent': return <div className="space-y-5"><PageTitle eyebrow="Automation" title="Register agent" description="File clients and suppliers by conversation. It works out whether BKM services or pays them, and can find broken records." /><ClientAgent onChanged={() => void loadData()} /></div>;
       case 'documents': return <div className="space-y-5"><PageTitle eyebrow="Evidence" title="Documents" description="Every upload in the register, including files that were never attached to a client record." /><DocumentLibrary clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} isAdmin={session.isAdmin} /></div>;
+      case 'compliance': return <ComplianceView session={session} clients={data.snapshot.clients.map((client) => ({ id: client.id, name: client.name }))} onChanged={() => void loadData()} />;
+      case 'review': return <DocumentReviewQueue />;
+      case 'leads': return <LeadsView data={data.snapshot} />;
+      case 'roadmap': return <RoadmapView />;
       case 'mail': return <MailWorkspace />;
       case 'messages': return <MessagesView session={session} />; default: return <DashboardView data={data.snapshot} metrics={data.metrics} accounting={data.accounting} onNavigate={navigate} />; } };
   return <div className="min-h-screen bg-canvas">{idle.warning && <IdleWarning />}{idle.locked && session && <IdleLock session={session} onUnlock={async (password) => { await staffDay.unlock(password); idle.unlock(); }} onSignOut={() => void endSession()} />}<CheckOutDialog open={checkOutOpen} session={staffDay.record} busy={checkOutBusy} error={checkOutError} onCancel={() => setCheckOutOpen(false)} onConfirm={(note) => { setCheckOutOpen(false); void closeAndSignOut(note).then(() => undefined); }} />{greeting && <WelcomeBack name={greeting.name} onDone={() => setGreeting(null)} />}<BroadcastBubble />{session?.isAdmin && <AttendanceAlertToasts />}<div className={`fixed inset-0 z-30 bg-navy/40 transition md:hidden ${sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={() => setSidebarOpen(false)} /><aside className={`fixed inset-y-0 left-0 z-40 flex w-[268px] max-w-[86vw] flex-col bg-navy text-white shadow-deep transition-transform md:w-[260px] md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}><div className="flex h-[86px] items-center border-b border-white/10 bg-white px-5"><img src="/brand/bkm-logo.png" alt="BKM Audit Tax Advisory" className="h-auto w-[150px]" /><button onClick={() => setSidebarOpen(false)} className="ml-auto text-slate-400 md:hidden"><X size={18} /></button></div>{/* This read "Internal control room" in navy text on a dark navy sidebar: a

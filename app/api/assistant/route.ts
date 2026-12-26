@@ -8,6 +8,8 @@ import { hasSupabaseConfiguration } from '@/lib/runtime-mode';
 import { getUploadedDocument } from '@/lib/uploaded-documents';
 import { answerDocumentQuestion } from '@/lib/document-analysis';
 import { memoryContext } from '@/lib/ai/memories';
+import { researchPublicWeb, wantsPublicResearch } from '@/lib/assistant-web-search';
+import type { WebSource } from '@/lib/ceo-copilot';
 
 const schema = z.object({
   question: z.string().min(2).max(2000),
@@ -86,11 +88,25 @@ export async function POST(request: Request) {
       await remember(`I marked “${task.title}” as Completed in the task register.`, { tool: 'complete_task' });
       return NextResponse.json({ conversationId, answer: `I marked “${task.title}” as Completed in the task register.`, tool: 'complete_task', recordCount: snapshot?.tasks.length ?? 0, source: 'assistant action' });
     }
-    const result = await askCeoCopilot(question, session, contextMemory);
+    // Module F — run server-side public web research for questions that ask
+    // about external information, then hand the model the real sources to cite.
+    // A missing/unconfigured provider degrades to the non-search path with an
+    // honest message; it never fabricates sources.
+    let webSources: WebSource[] | null = null;
+    let researchNote: string | null = null;
+    if (wantsPublicResearch(question)) {
+      const research = await researchPublicWeb(question);
+      webSources = research?.results ?? null;
+      if (!webSources) {
+        researchNote = 'The user asked for public/web research, but no public search provider is configured right now. Do not claim you searched the web or invented sources; say web search is unavailable and mark public facts as needing verification.';
+      }
+    }
+
+    const result = await askCeoCopilot(question, session, researchNote ? [{ role: 'assistant' as const, content: researchNote }, ...contextMemory] : contextMemory, 0, false, webSources);
     const documentProfile = getWorkDocumentProfile(question);
     const tool = documentProfile ? 'work_document_draft' : 'live_grounded_copilot';
     await remember(result.answer, { tool, evidence: result.evidence, actions: result.actions, needsData: result.needsData, model: result.model, documentDraft: result.documentDraft ?? null });
-    return NextResponse.json({ conversationId, ...result, tool, recordCount: result.evidence.length, source: `live model ${result.model}` });
+    return NextResponse.json({ conversationId, ...result, tool, recordCount: result.evidence.length, webSources: webSources ?? [], source: webSources ? `live model ${result.model} + ${webSources.length} public sources` : `live model ${result.model}` });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Assistant could not complete the request.';
     // Configuration and provider failures must be visible, never masked by a

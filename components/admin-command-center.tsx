@@ -74,6 +74,66 @@ function Kpi({ label, value, detail, icon: Icon, tone }: { label: string; value:
 }
 type TabId = AdminTabId;
 function greetingWord() { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; }
+
+/**
+ * Module E — partner and manager dashboard cards. Each count links to the
+ * filtered list it summarises, so the card is a shortcut, not a dead number.
+ */
+function PartnerDashboardCards() {
+  const [cards, setCards] = useState<Record<string, number> | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch('/api/dashboard/summary');
+        const payload = await response.json();
+        if (!cancelled && payload.cards) setCards(payload.cards as Record<string, number>);
+      } catch { /* the cards are optional; the command centre still renders */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const items: Array<{ label: string; value: number | string; detail: string; href: string; tone: Tone; icon: typeof BookOpen }> = cards
+    ? [
+        { label: 'Deadlines this week', value: cards.deadlinesDueThisWeek ?? 0, detail: 'Compliance filings due', href: '/compliance', tone: (cards.overdueDeadlines ?? 0) ? 'amber' : 'teal', icon: ClipboardCheck },
+        { label: 'Overdue deadlines', value: cards.overdueDeadlines ?? 0, detail: 'Past their due date', href: '/compliance', tone: (cards.overdueDeadlines ?? 0) ? 'danger' : 'teal', icon: AlertTriangle },
+        { label: 'Engagements active', value: cards.engagementsInReview ?? 0, detail: 'In progress now', href: '/engagements', tone: 'teal', icon: LayoutDashboard },
+        { label: 'Awaiting sign-off', value: cards.waitingForSignoff ?? 0, detail: 'In review or partner sign-off', href: '/engagements', tone: (cards.waitingForSignoff ?? 0) ? 'amber' : 'teal', icon: CheckCircle2 },
+        { label: 'Review queue', value: cards.reviewQueueSize ?? 0, detail: 'Documents needing a decision', href: '/review', tone: (cards.reviewQueueSize ?? 0) ? 'amber' : 'teal', icon: BookOpen },
+        { label: 'Outstanding documents', value: cards.outstandingDocuments ?? 0, detail: 'Evidence not yet received', href: '/engagements', tone: (cards.outstandingDocuments ?? 0) ? 'amber' : 'teal', icon: ClipboardCheck },
+        { label: 'Emails near/past SLA', value: (cards.mailNearBreach ?? 0) + (cards.mailBreached ?? 0), detail: `${cards.mailAwaitingReply ?? 0} awaiting reply`, href: '/admin/communications', tone: (cards.mailBreached ?? 0) ? 'danger' : 'amber', icon: Mail },
+        { label: 'New leads', value: cards.newLeads ?? 0, detail: 'Enquiries to work', href: '/leads', tone: (cards.newLeads ?? 0) ? 'amber' : 'teal', icon: UsersRound },
+      ]
+    : [];
+
+  return (
+    <Card>
+      <SectionTitle eyebrow="Partner dashboard" title="Operational signal" detail="Live counts across the firm, each linking to its filtered list." />
+      {cards ? (
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+          {items.map((item) => {
+            const Icon = item.icon;
+            return (
+              <a key={item.label} href={item.href} className="group flex flex-col gap-1 rounded-xl border border-line bg-canvas/50 p-4 transition hover:border-gold hover:bg-white">
+                <div className="flex items-center justify-between">
+                  <Icon size={14} className="text-navy" />
+                  <ArrowRight size={13} className="text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-gold" />
+                </div>
+                <div className="mt-2 font-display text-2xl leading-none tabular text-navy">{item.value}</div>
+                <div className="text-[11px] font-semibold text-navy">{item.label}</div>
+                <div className="text-[10px] text-slate-400">{item.detail}</div>
+              </a>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+          {Array.from({ length: 8 }).map((_, index) => <div key={index} className="h-24 rounded-xl border border-line bg-canvas/50" />)}
+        </div>
+      )}
+    </Card>
+  );
+}
 function AdminRail(props: { tab: TabId; setTab: (tab: TabId) => void; pendingCount: number; permissions?: string[] }) {
   return <QuietRail {...props} />;
 }
@@ -130,7 +190,7 @@ export default function AdminCommandCenter() {
   // appending +03:00 and reading it back shifted it a day in UTC builds.
   const displayDate = new Date(`${payload.environment.today}T12:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric', timeZone: 'UTC' });
   if (!self) return <AdminLoading />;
-  return <AdminIdleLock session={self}><div className="min-h-screen bg-canvas"><AttendanceAlertToasts /><AccessRequestToasts /><AdminRail tab={tab} setTab={goTab} pendingCount={pending.length + pendingAccess} permissions={self?.permissions ?? []} /><div className="lg:pl-[236px]"><AdminHeader tab={tab} setTab={goTab} date={displayDate} pendingCount={pending.length + pendingAccess} /><main className="animate-page-in mx-auto max-w-[1240px] space-y-6 px-4 py-7 md:px-9 md:py-10">{message && <div className="flex items-start gap-2 rounded-xl border border-gold/30 bg-gold/10 px-4 py-3 text-xs font-semibold text-navy"><CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-700" />{message}<button type="button" onClick={() => setMessage('')} className="ml-auto text-slate-400"><X size={14} /></button></div>}{tab === 'people' && (openEmployeeId
+  return <AdminIdleLock session={self}><div className="min-h-screen bg-canvas"><AttendanceAlertToasts /><AccessRequestToasts /><AdminRail tab={tab} setTab={goTab} pendingCount={pending.length + pendingAccess} permissions={self?.permissions ?? []} /><div className="lg:pl-[236px]"><AdminHeader tab={tab} setTab={goTab} date={displayDate} pendingCount={pending.length + pendingAccess} /><main className="animate-page-in mx-auto max-w-[1240px] space-y-6 px-4 py-7 md:px-9 md:py-10">{message && <div className="flex items-start gap-2 rounded-xl border border-gold/30 bg-gold/10 px-4 py-3 text-xs font-semibold text-navy"><CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-700" />{message}<button type="button" onClick={() => setMessage('')} className="ml-auto text-slate-400"><X size={14} /></button></div>}<PartnerDashboardCards />{tab === 'people' && (openEmployeeId
         ? <EmployeeProfile userId={openEmployeeId} onBack={() => setOpenEmployeeId(null)} />
         : <div className="space-y-6">
             <EmployeeDirectory onOpenProfile={(id) => setOpenEmployeeId(id)} />
