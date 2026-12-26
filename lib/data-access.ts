@@ -206,6 +206,9 @@ export async function createEngagement(input: Parameters<typeof production.creat
   return production.createEngagement(input, actor);
 }
 
+// Module B — engagement templates, stages, checklist and sign-off.
+export * from './engagement-templates';
+
 export async function findDuplicateClients(name: string, contactEmail = '') {
   assertRepositoryReady();
   return production.findDuplicateClients(name, contactEmail);

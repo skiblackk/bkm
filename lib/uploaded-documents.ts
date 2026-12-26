@@ -12,6 +12,7 @@ import { parseDocument, type Grid } from './document-parser';
 import { analyseDocument, type DocumentAnalysis } from './accounting-engine';
 import { createSupabaseAdminClient } from './supabase/admin';
 import { extractPdfWithAdobe } from './adobe-pdf-extract';
+import { classifyDocument, computeChecksum, findDuplicateChecksum, type ClassificationResult, type DocumentIssue } from './document-classification';
 
 export type ScanStatus = 'AI analyzed' | 'Extracted for review' | 'Failed';
 
@@ -32,6 +33,8 @@ export type UploadedDocument = {
   transactions: { date: string; description: string; amount: string }[];
   warnings: string[];
   analysis: DocumentAnalysis | null;
+  classification: ClassificationResult | null;
+  checksum: string;
 };
 
 type StoredDocument = UploadedDocument & { extractedText: string; grid: Grid };
@@ -93,6 +96,23 @@ export async function scanUploadedDocument(input: {
   const analysis = analyseDocument(parsed.grid, [...parsed.warnings]);
   const { summary, keyFields, transactions, status } = summarise(input.filename, analysis, parsed.grid.length);
 
+  // Module C: classify the document, detect duplicates, and route it for review.
+  const adminForClassify = createSupabaseAdminClient();
+  const knownClients = adminForClassify
+    ? (((await adminForClassify.from('clients').select('id, name').limit(500)).data) ?? []).map((row) => ({ id: String(row.id), name: String(row.name) }))
+    : [];
+  const checksum = computeChecksum(input.bytes);
+  const classification = await classifyDocument({
+    filename: input.filename,
+    text: parsed.text,
+    checksum,
+    knownClients,
+  });
+  if (await findDuplicateChecksum(checksum)) {
+    if (!classification.issues.includes('duplicate')) classification.issues.push('duplicate' as DocumentIssue);
+    if (classification.reviewStatus === 'filed') classification.reviewStatus = 'needs_review';
+  }
+
   const document: StoredDocument = {
     id: randomUUID(),
     ownerId: input.ownerId,
@@ -108,6 +128,8 @@ export async function scanUploadedDocument(input: {
     transactions,
     warnings: analysis.warnings,
     analysis,
+    classification,
+    checksum,
     extractedText: parsed.text.slice(0, 200000),
     grid: parsed.grid.slice(0, 4000),
   };
@@ -122,6 +144,15 @@ export async function scanUploadedDocument(input: {
       filename: document.filename,
       status: document.status,
       summary: document.summary,
+      document_type: document.classification?.documentType ?? null,
+      classification: document.classification?.classification ?? null,
+      client_match: document.classification?.clientMatchId ?? null,
+      period: document.classification?.period ?? null,
+      confidence: document.classification?.confidence ?? null,
+      review_status: document.classification?.reviewStatus ?? 'needs_review',
+      issues: document.classification?.issues ?? [],
+      checksum: document.checksum,
+      source: 'upload',
       extracted_json: {
         ownerId: document.ownerId,
         clientId: document.clientId,
@@ -150,7 +181,7 @@ export async function scanUploadedDocument(input: {
   return document;
 }
 
-function fromRow(row: { id: string; filename: string; status: string; summary: string; created_at: string; extracted_json: Record<string, unknown> }): StoredDocument {
+function fromRow(row: { id: string; filename: string; status: string; summary: string; created_at: string; extracted_json: Record<string, unknown>; document_type?: string | null; classification?: string | null; client_match?: string | null; period?: string | null; confidence?: number | null; review_status?: string; issues?: unknown; checksum?: string | null }): StoredDocument {
   const json = row.extracted_json ?? {};
   return {
     id: String(row.id),
@@ -167,6 +198,19 @@ function fromRow(row: { id: string; filename: string; status: string; summary: s
     transactions: (json.transactions as UploadedDocument['transactions']) ?? [],
     warnings: (json.warnings as string[]) ?? [],
     analysis: (json.analysis as DocumentAnalysis) ?? null,
+    classification: {
+      documentType: row.document_type ?? null,
+      classification: row.classification ?? null,
+      clientMatchId: row.client_match ?? null,
+      clientMatchName: null,
+      period: row.period ?? null,
+      confidence: row.confidence ?? null,
+      issues: (row.issues as DocumentIssue[]) ?? [],
+      reasoning: '',
+      reviewStatus: (row.review_status as ClassificationResult['reviewStatus']) ?? 'needs_review',
+      source: 'heuristic' as const,
+    },
+    checksum: row.checksum ?? '',
     extractedText: String(json.extractedText ?? ''),
     grid: (json.grid as Grid) ?? [],
   };
@@ -185,7 +229,7 @@ export async function listUploadedDocuments(filter: {
   const admin = createSupabaseAdminClient();
   const rows: StoredDocument[] = [];
   if (admin) {
-    const { data } = await admin.from('document_extractions').select('id, filename, status, summary, created_at, extracted_json').order('created_at', { ascending: false }).limit(200);
+    const { data } = await admin.from('document_extractions').select('id, filename, status, summary, created_at, extracted_json, document_type, classification, client_match, period, confidence, review_status, issues, checksum').order('created_at', { ascending: false }).limit(200);
     for (const row of data ?? []) {
       const item = fromRow(row as never);
       if (!filter.includeOthers && item.ownerId && item.ownerId !== filter.ownerId) continue;

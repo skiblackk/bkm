@@ -20,6 +20,7 @@ import { businessDate } from './business-clock';
 import { sendEmail, emailShell } from './email';
 import { sendPushToProfile } from './push';
 import { createSupabaseAdminClient } from './supabase/admin';
+import { runReminderSweep } from './compliance';
 
 const MAX_ATTEMPTS = 5;
 const BATCH = 60;
@@ -286,9 +287,12 @@ export async function sendCheckoutReminders(force = false) {
 
 /** One tick: whatever is due. Called by pg_cron and by the in-app guard. */
 export async function runNotificationTick(options: { forceReminder?: boolean } = {}) {
-  const [dispatch, reminders] = await Promise.all([
+  const [dispatch, reminders, compliance] = await Promise.all([
     dispatchOutbox().catch((error) => ({ error: error instanceof Error ? error.message : 'dispatch failed' })),
     sendCheckoutReminders(options.forceReminder).catch((error) => ({ error: error instanceof Error ? error.message : 'reminder failed' })),
+    // The compliance reminder sweep is idempotent (the reminder log makes a
+    // repeat tick a no-op), so it can run on every tick safely.
+    runReminderSweep().catch((error) => ({ error: error instanceof Error ? error.message : 'compliance sweep failed' })),
   ]);
-  return { dispatch, reminders };
+  return { dispatch, reminders, compliance };
 }
